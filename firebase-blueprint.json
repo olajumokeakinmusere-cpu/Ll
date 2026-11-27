@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered LinguaLearn user account with assigned RBAC role and learning progress metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["STUDENT", "INSTRUCTOR", "ADMINISTRATOR"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "learningLevel": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "bio": { "type": "string", "maxLength": 400 },
+        "badges": { "type": "array" },
+        "completedLessonIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "role", "status", "learningLevel", "badges", "completedLessonIds", "createdAt", "updatedAt"]
+    },
+    "LearningLevel": {
+      "title": "LearningLevel",
+      "description": "Platform proficiency level definition managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "cefr": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "cefr", "description", "isActive", "order", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Structured English language course created by an instructor or administrator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "description": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "instructorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["PUBLISHED", "DRAFT", "ARCHIVED"] },
+        "estimatedHours": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "levelId", "description", "instructorId", "instructorName", "status", "estimatedHours", "createdAt", "updatedAt"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Individual lesson within a course containing grammar notes and examples.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "number": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "duration": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "focus": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 800 },
+        "grammarPoint": { "type": "string", "minLength": 10, "maxLength": 1200 },
+        "pattern": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "instructorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "levelId", "number", "title", "duration", "focus", "summary", "grammarPoint", "pattern", "instructorId", "createdAt", "updatedAt"]
+    },
+    "Material": {
+      "title": "Material",
+      "description": "Uploaded PDF or study resource attached to a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 500 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fileType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fileSizeBytes": { "type": "integer" },
+        "resourceUrl": { "type": "string", "maxLength": 600000 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "levelId", "title", "description", "fileName", "fileType", "fileSizeBytes", "resourceUrl", "uploadedBy", "uploadedByName", "createdAt"]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Quiz or written assignment created by an instructor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "type": { "type": "string", "enum": ["QUIZ", "ASSIGNMENT"] },
+        "instructions": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "dueDate": { "type": "string", "maxLength": 30 },
+        "maxScore": { "type": "integer" },
+        "questions": { "type": "array" },
+        "instructorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "levelId", "title", "type", "instructions", "maxScore", "questions", "instructorId", "createdAt", "updatedAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student enrollment record linking a student to a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "progressPercent": { "type": "integer" },
+        "enrolledAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "courseId", "levelId", "progressPercent", "enrolledAt", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student quiz or assignment submission with instructor grade and feedback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "assessmentType": { "type": "string", "enum": ["QUIZ", "ASSIGNMENT"] },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "writtenResponse": { "type": "string", "maxLength": 4000 },
+        "answers": { "type": "array" },
+        "score": { "type": "integer" },
+        "maxScore": { "type": "integer" },
+        "status": { "type": "string", "enum": ["SUBMITTED", "GRADED"] },
+        "feedback": { "type": "string", "maxLength": 1500 },
+        "gradedBy": { "type": "string", "maxLength": 128 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "gradedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assessmentId", "assessmentTitle", "assessmentType", "courseId", "levelId", "studentId", "studentName", "writtenResponse", "answers", "score", "maxScore", "status", "feedback", "gradedBy", "submittedAt", "gradedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Completion certificate issued to a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "levelId": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "verificationCode": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "courseId", "courseTitle", "levelId", "verificationCode", "issuedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User accounts and role profiles."
+    },
+    "/levels/{levelId}": {
+      "schema": { "$ref": "#/entities/LearningLevel" },
+      "description": "Platform learning levels configured by administrators."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "English courses offered across proficiency levels."
+    },
+    "/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/Lesson" },
+      "description": "Course lessons and grammar modules."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/Material" },
+      "description": "Uploaded PDFs and supplementary learning resources."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Quizzes and written assignments."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Student enrollments in courses."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student quiz and assignment submissions with grading."
+    },
+    "/certificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/Certificate" },
+      "description": "Earned course completion certificates."
+    }
+  }
+}

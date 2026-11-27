@@ -1,0 +1,6 @@
+{
+  "name": "LinguaLearn",
+  "description": "A structured English language learning platform offering Beginner, Intermediate, and Advanced courses with interactive lessons, exercises, and progress tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
