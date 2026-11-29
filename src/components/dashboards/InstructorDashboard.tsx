@@ -1,8 +1,9 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FileText,
   GraduationCap,
   LayoutDashboard,
@@ -11,26 +12,35 @@ import {
   Upload,
   User,
   Users,
+  Video,
 } from 'lucide-react';
+import { isSafeHttpUrl } from '../../lib/supabaseAuth';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { ensureStarterCurriculumInFirestore } from '../../lib/seedData';
+  createAssessmentWithAnswerKey,
+  createCourse,
+  createLesson,
+  deleteMaterial,
+  ensureStarterCurriculumInSupabase,
+  fetchAssessments,
+  fetchCourses,
+  fetchEnrollments,
+  fetchLessons,
+  fetchMaterials,
+  fetchSubmissions,
+  fetchVisibleProfiles,
+  formatSupabaseDataError,
+  gradeStudentSubmission,
+  isSupabaseSchemaMissingError,
+  resolveMaterialDownloadUrl,
+  resolveSubmissionAttachmentUrl,
+  uploadAndCreateMaterial,
+  uploadCourseVideo,
+} from '../../lib/supabaseData';
 import {
   AssessmentQuestion,
   AssessmentRecord,
   AssessmentType,
   CourseRecord,
-  CourseStatus,
   EnrollmentRecord,
   InstructorTab,
   LessonRecord,
@@ -70,34 +80,42 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [schemaNotice, setSchemaNotice] = useState<string | null>(null);
 
   // Course creation state
   const [courseTitle, setCourseTitle] = useState('');
   const [courseLevel, setCourseLevel] = useState<LevelId>('beginner');
   const [courseHours, setCourseHours] = useState('12 Hours');
+  const [courseThumbUrl, setCourseThumbUrl] = useState('');
   const [courseDesc, setCourseDesc] = useState('');
 
   // Lesson creation state
   const [lessonCourseId, setLessonCourseId] = useState('');
   const [lessonNumber, setLessonNumber] = useState('01');
+  const [lessonSortOrder, setLessonSortOrder] = useState(1);
   const [lessonTitle, setLessonTitle] = useState('');
   const [lessonDuration, setLessonDuration] = useState('20 min');
   const [lessonFocus, setLessonFocus] = useState('Grammar & Usage');
   const [lessonSummary, setLessonSummary] = useState('');
+  const [lessonNotes, setLessonNotes] = useState('');
   const [lessonGrammar, setLessonGrammar] = useState('');
   const [lessonPattern, setLessonPattern] = useState('');
+  const [lessonVideoUrl, setLessonVideoUrl] = useState('');
+  const [lessonVideoFile, setLessonVideoFile] = useState<File | null>(null);
+  const [uploadingLesson, setUploadingLesson] = useState(false);
 
   // Material / PDF upload state
   const [matCourseId, setMatCourseId] = useState('');
+  const [matLessonId, setMatLessonId] = useState('');
   const [matTitle, setMatTitle] = useState('');
   const [matDesc, setMatDesc] = useState('');
+  const [matFile, setMatFile] = useState<File | null>(null);
   const [matFileName, setMatFileName] = useState('');
-  const [matFileType, setMatFileType] = useState('application/pdf');
   const [matFileSize, setMatFileSize] = useState(0);
-  const [matDataUrl, setMatDataUrl] = useState('');
 
   // Assessment creation state
   const [assessCourseId, setAssessCourseId] = useState('');
+  const [assessLessonId, setAssessLessonId] = useState('');
   const [assessTitle, setAssessTitle] = useState('');
   const [assessType, setAssessType] = useState<AssessmentType>('ASSIGNMENT');
   const [assessInstructions, setAssessInstructions] = useState('');
@@ -109,75 +127,73 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
   const [quizOptC, setQuizOptC] = useState('');
   const [quizCorrect, setQuizCorrect] = useState(0);
   const [draftQuestions, setDraftQuestions] = useState<AssessmentQuestion[]>([]);
+  const [shortAnswerPrompt, setShortAnswerPrompt] = useState('');
+  const [draftShortQuestions, setDraftShortQuestions] = useState<AssessmentQuestion[]>([]);
 
   // Grading state
   const [gradingId, setGradingId] = useState<string | null>(null);
   const [gradeScore, setGradeScore] = useState<number>(85);
   const [gradeFeedback, setGradeFeedback] = useState('');
 
-  useEffect(() => {
-    ensureStarterCurriculumInFirestore(profile.uid, profile.fullName).catch(() => {});
+  const loadInstructorData = useCallback(async () => {
+    try {
+      let seedErrorMsg: string | null = null;
+      try {
+        await ensureStarterCurriculumInSupabase(profile.uid, profile.fullName);
+      } catch (seedErr) {
+        if (isSupabaseSchemaMissingError(seedErr)) throw seedErr;
+        seedErrorMsg = formatSupabaseDataError(
+          seedErr,
+          'Starter curriculum seeding could not finish.'
+        );
+      }
 
-    const unsubStudents = onSnapshot(
-      query(collection(db, 'users'), where('role', '==', 'STUDENT')),
-      (snap) => setStudents(snap.docs.map((d) => d.data() as UserAccount)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-    );
+      const [
+        profileRows,
+        courseRows,
+        lessonRows,
+        materialRows,
+        assessmentRows,
+        enrollmentRows,
+        submissionRows,
+      ] = await Promise.all([
+        fetchVisibleProfiles(),
+        fetchCourses(),
+        fetchLessons(),
+        fetchMaterials(),
+        fetchAssessments({ includeAnswerKeysForStaff: true }),
+        fetchEnrollments(),
+        fetchSubmissions(),
+      ]);
 
-    const unsubCourses = onSnapshot(
-      collection(db, 'courses'),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as CourseRecord);
-        setCourses(list);
-        if (list.length > 0) {
-          setLessonCourseId((prev) => prev || list[0].id);
-          setMatCourseId((prev) => prev || list[0].id);
-          setAssessCourseId((prev) => prev || list[0].id);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
-    );
-
-    const unsubLessons = onSnapshot(
-      collection(db, 'lessons'),
-      (snap) => setLessons(snap.docs.map((d) => d.data() as LessonRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
-    );
-
-    const unsubMaterials = onSnapshot(
-      collection(db, 'materials'),
-      (snap) => setMaterials(snap.docs.map((d) => d.data() as MaterialRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'materials')
-    );
-
-    const unsubAssessments = onSnapshot(
-      collection(db, 'assessments'),
-      (snap) => setAssessments(snap.docs.map((d) => d.data() as AssessmentRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'assessments')
-    );
-
-    const unsubEnrollments = onSnapshot(
-      collection(db, 'enrollments'),
-      (snap) => setEnrollments(snap.docs.map((d) => d.data() as EnrollmentRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
-    );
-
-    const unsubSubmissions = onSnapshot(
-      collection(db, 'submissions'),
-      (snap) => setSubmissions(snap.docs.map((d) => d.data() as SubmissionRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-    );
-
-    return () => {
-      unsubStudents();
-      unsubCourses();
-      unsubLessons();
-      unsubMaterials();
-      unsubAssessments();
-      unsubEnrollments();
-      unsubSubmissions();
-    };
+      setStudents(profileRows.filter((u) => u.role === 'STUDENT'));
+      setCourses(courseRows);
+      if (courseRows.length > 0) {
+        setLessonCourseId((prev) => prev || courseRows[0].id);
+        setMatCourseId((prev) => prev || courseRows[0].id);
+        setAssessCourseId((prev) => prev || courseRows[0].id);
+      }
+      setLessons(lessonRows);
+      setMaterials(materialRows);
+      setAssessments(assessmentRows);
+      setEnrollments(enrollmentRows);
+      setSubmissions(submissionRows);
+      setSchemaNotice(null);
+      if (seedErrorMsg) {
+        setError(seedErrorMsg);
+      }
+    } catch (err) {
+      if (isSupabaseSchemaMissingError(err)) {
+        setSchemaNotice(formatSupabaseDataError(err));
+      } else {
+        setError(formatSupabaseDataError(err, 'Unable to load instructor workspace data.'));
+      }
+    }
   }, [profile.uid, profile.fullName]);
+
+  useEffect(() => {
+    void loadInstructorData();
+  }, [loadInstructorData]);
 
   const clearFeedback = () => {
     setNotice(null);
@@ -191,28 +207,54 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
       setError('Course title (min 3 chars) and description (min 10 chars) are required.');
       return;
     }
+    if (courseThumbUrl.trim() && !isSafeHttpUrl(courseThumbUrl)) {
+      setError('Course thumbnail URL must use http:// or https://.');
+      return;
+    }
 
     const id = `course-${Date.now()}`;
+    const createdTitle = courseTitle.trim();
     try {
-      await setDoc(doc(db, 'courses', id), {
+      await createCourse({
         id,
-        title: courseTitle.trim(),
+        title: createdTitle,
         levelId: courseLevel,
         description: courseDesc.trim(),
         instructorId: profile.uid,
         instructorName: profile.fullName,
-        status: 'PUBLISHED' as CourseStatus,
+        thumbnailUrl: courseThumbUrl.trim(),
+        status: 'PUBLISHED',
         estimatedHours: courseHours.trim() || '10 Hours',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      await loadInstructorData();
       setCourseTitle('');
+      setCourseThumbUrl('');
       setCourseDesc('');
-      setNotice(`Course "${courseTitle.trim()}" created and published.`);
+      setNotice(`Course "${createdTitle}" created and published.`);
     } catch (err) {
-      setError('Failed to create course.');
-      handleFirestoreError(err, OperationType.CREATE, `courses/${id}`);
+      setError(formatSupabaseDataError(err, 'Failed to create course.'));
     }
+  };
+
+  const handleLessonVideoFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    clearFeedback();
+    const file = e.target.files?.[0];
+    if (!file) {
+      setLessonVideoFile(null);
+      return;
+    }
+    const allowed = ['video/mp4', 'video/webm', 'video/ogg'];
+    if (!allowed.includes(file.type)) {
+      setError('Lesson video must be MP4, WebM, or Ogg format.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size <= 0 || file.size > 50 * 1024 * 1024) {
+      setError('Lesson video file must be under 50 MB.');
+      e.target.value = '';
+      return;
+    }
+    setLessonVideoFile(file);
   };
 
   const handleCreateLesson = async (e: FormEvent) => {
@@ -227,33 +269,57 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
       setError('Please enter a lesson title, summary (min 10 chars), and grammar note (min 10 chars).');
       return;
     }
+    if (lessonVideoUrl.trim() && !isSafeHttpUrl(lessonVideoUrl)) {
+      setError('Lesson video URL must use http:// or https://.');
+      return;
+    }
 
     const id = `lesson-${Date.now()}`;
+    const createdTitle = lessonTitle.trim();
+    setUploadingLesson(true);
     try {
-      await setDoc(doc(db, 'lessons', id), {
+      let videoStoragePath: string | null = null;
+      if (lessonVideoFile) {
+        videoStoragePath = await uploadCourseVideo({
+          courseId: targetCourse.id,
+          lessonId: id,
+          file: lessonVideoFile,
+        });
+      }
+
+      await createLesson({
         id,
         courseId: targetCourse.id,
         levelId: targetCourse.levelId,
         number: lessonNumber.trim() || '01',
-        title: lessonTitle.trim(),
+        sortOrder: Number(lessonSortOrder) || 1,
+        title: createdTitle,
         duration: lessonDuration.trim() || '20 min',
         focus: lessonFocus.trim() || 'Grammar',
         summary: lessonSummary.trim(),
+        lessonNotes: lessonNotes.trim(),
         grammarPoint: lessonGrammar.trim(),
         pattern: lessonPattern.trim() || 'Subject + Verb + Object',
+        videoUrl: lessonVideoUrl.trim(),
+        videoStoragePath,
         examples: [],
+        practiceQuestions: [],
         instructorId: profile.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      await loadInstructorData();
       setLessonTitle('');
       setLessonSummary('');
+      setLessonNotes('');
       setLessonGrammar('');
       setLessonPattern('');
-      setNotice(`Lesson "${lessonTitle.trim()}" added to ${targetCourse.title}.`);
+      setLessonVideoUrl('');
+      setLessonVideoFile(null);
+      setLessonSortOrder((prev) => prev + 1);
+      setNotice(`Lesson "${createdTitle}" added to ${targetCourse.title}.`);
     } catch (err) {
-      setError('Could not save lesson.');
-      handleFirestoreError(err, OperationType.CREATE, `lessons/${id}`);
+      setError(formatSupabaseDataError(err, 'Could not save lesson.'));
+    } finally {
+      setUploadingLesson(false);
     }
   };
 
@@ -262,21 +328,14 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 450 * 1024) {
-      setError('Please upload a PDF or document under 450 KB so it stores cleanly.');
+    if (file.size <= 0 || file.size > 5 * 1024 * 1024) {
+      setError('Please upload a PDF or document up to 5 MB.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setMatFileName(file.name);
-        setMatFileType(file.type || 'application/pdf');
-        setMatFileSize(file.size);
-        setMatDataUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    setMatFile(file);
+    setMatFileName(file.name);
+    setMatFileSize(file.size);
   };
 
   const handleUploadMaterial = async (e: FormEvent) => {
@@ -287,36 +346,73 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
       setError('Select a course for this learning material.');
       return;
     }
-    if (matTitle.trim().length < 2 || !matDataUrl) {
+    if (matTitle.trim().length < 2 || !matFile) {
       setError('Provide a resource title and choose a PDF or study file to upload.');
       return;
     }
 
     const id = `mat-${Date.now()}`;
+    const uploadedTitle = matTitle.trim();
     try {
-      await setDoc(doc(db, 'materials', id), {
+      await uploadAndCreateMaterial({
         id,
         courseId: targetCourse.id,
+        lessonId: matLessonId || null,
         levelId: targetCourse.levelId,
-        title: matTitle.trim(),
+        title: uploadedTitle,
         description: matDesc.trim(),
-        fileName: matFileName || 'resource.pdf',
-        fileType: matFileType || 'application/pdf',
-        fileSizeBytes: matFileSize,
-        resourceUrl: matDataUrl,
+        file: matFile,
         uploadedBy: profile.uid,
         uploadedByName: profile.fullName,
-        createdAt: serverTimestamp(),
       });
+      await loadInstructorData();
+      setMatLessonId('');
       setMatTitle('');
       setMatDesc('');
+      setMatFile(null);
       setMatFileName('');
-      setMatDataUrl('');
       setMatFileSize(0);
-      setNotice(`Material "${matTitle.trim()}" uploaded successfully.`);
+      setNotice(`Material "${uploadedTitle}" uploaded successfully.`);
     } catch (err) {
-      setError('Failed to upload learning material.');
-      handleFirestoreError(err, OperationType.CREATE, `materials/${id}`);
+      setError(formatSupabaseDataError(err, 'Failed to upload learning material.'));
+    }
+  };
+
+  const handleDownloadMaterial = async (mat: MaterialRecord) => {
+    clearFeedback();
+    try {
+      const url = await resolveMaterialDownloadUrl({
+        storagePath: mat.storagePath ?? null,
+        resourceUrl: mat.resourceUrl,
+      });
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.download = mat.fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (err) {
+      setError(formatSupabaseDataError(err, 'Unable to download material.'));
+    }
+  };
+
+  const handleDownloadAttachment = async (sub: SubmissionRecord) => {
+    if (!sub.attachmentPath) return;
+    clearFeedback();
+    try {
+      const url = await resolveSubmissionAttachmentUrl(sub.attachmentPath);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.download = sub.attachmentName || 'submission-attachment';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (err) {
+      setError(formatSupabaseDataError(err, 'Unable to download student attachment.'));
     }
   };
 
@@ -332,6 +428,7 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
       ...prev,
       {
         id: `q-${Date.now()}`,
+        questionType: 'MCQ',
         prompt: quizPrompt.trim(),
         options: opts,
         correctIndex: Math.min(quizCorrect, opts.length - 1),
@@ -342,6 +439,24 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
     setQuizOptB('');
     setQuizOptC('');
     setQuizCorrect(0);
+  };
+
+  const handleAddShortAnswerPrompt = () => {
+    clearFeedback();
+    if (shortAnswerPrompt.trim().length < 5) {
+      setError('Enter a short-answer prompt (at least 5 characters).');
+      return;
+    }
+    setDraftShortQuestions((prev) => [
+      ...prev,
+      {
+        id: `sa-${Date.now()}`,
+        questionType: 'SHORT_ANSWER',
+        prompt: shortAnswerPrompt.trim(),
+        options: [],
+      },
+    ]);
+    setShortAnswerPrompt('');
   };
 
   const handleCreateAssessment = async (e: FormEvent) => {
@@ -362,28 +477,30 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
     }
 
     const id = `assess-${Date.now()}`;
+    const createdTitle = assessTitle.trim();
     try {
-      await setDoc(doc(db, 'assessments', id), {
+      await createAssessmentWithAnswerKey({
         id,
         courseId: targetCourse.id,
+        lessonId: assessLessonId || null,
         levelId: targetCourse.levelId,
-        title: assessTitle.trim(),
+        title: createdTitle,
         type: assessType,
         instructions: assessInstructions.trim(),
         dueDate: assessDueDate || 'Open',
         maxScore: Number(assessMaxScore) || 100,
-        questions: assessType === 'QUIZ' ? draftQuestions : [],
+        questions: assessType === 'QUIZ' ? draftQuestions : draftShortQuestions,
         instructorId: profile.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      await loadInstructorData();
+      setAssessLessonId('');
       setAssessTitle('');
       setAssessInstructions('');
       setDraftQuestions([]);
-      setNotice(`${assessType === 'QUIZ' ? 'Quiz' : 'Assignment'} "${assessTitle.trim()}" published.`);
+      setDraftShortQuestions([]);
+      setNotice(`${assessType === 'QUIZ' ? 'Quiz' : 'Assignment'} "${createdTitle}" published.`);
     } catch (err) {
-      setError('Could not publish assessment.');
-      handleFirestoreError(err, OperationType.CREATE, `assessments/${id}`);
+      setError(formatSupabaseDataError(err, 'Could not publish assessment.'));
     }
   };
 
@@ -391,30 +508,33 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
     clearFeedback();
     const numericScore = Math.max(0, Math.min(sub.maxScore, Number(gradeScore) || 0));
     try {
-      await updateDoc(doc(db, 'submissions', sub.id), {
+      await gradeStudentSubmission({
+        submissionId: sub.id,
         score: numericScore,
-        status: 'GRADED',
         feedback: gradeFeedback.trim() || 'Reviewed and graded by instructor.',
-        gradedBy: profile.uid,
-        gradedAt: serverTimestamp(),
       });
+      await loadInstructorData();
       setGradingId(null);
       setGradeFeedback('');
       setNotice(`Saved grade (${numericScore}/${sub.maxScore}) for ${sub.studentName}.`);
     } catch (err) {
-      setError('Could not save grade.');
-      handleFirestoreError(err, OperationType.UPDATE, `submissions/${sub.id}`);
+      setError(formatSupabaseDataError(err, 'Could not save grade.'));
     }
   };
 
-  const handleDeleteMaterial = async (id: string) => {
+  const handleDeleteMaterial = async (mat: MaterialRecord) => {
     clearFeedback();
     try {
-      await deleteDoc(doc(db, 'materials', id));
+      await deleteMaterial({ id: mat.id, storagePath: mat.storagePath ?? null });
+      await loadInstructorData();
       setNotice('Material removed.');
     } catch (err) {
-      setError('Only the uploader or an administrator can delete this material.');
-      handleFirestoreError(err, OperationType.DELETE, `materials/${id}`);
+      setError(
+        formatSupabaseDataError(
+          err,
+          'Only an authorized course instructor or administrator can delete this material.'
+        )
+      );
     }
   };
 
@@ -429,6 +549,11 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
       onSelectTab={setActiveTab}
       onSignOut={onSignOut}
     >
+      {schemaNotice && (
+        <div className="mb-5 rounded-xl border border-[#C66B50]/30 bg-[#F3E8D8] px-4 py-3 text-xs font-medium text-[#382D28]">
+          {schemaNotice}
+        </div>
+      )}
       {notice && (
         <div className="mb-5 flex items-center gap-2 rounded-xl border border-[#2E6F40]/20 bg-[#EDF7F0] px-4 py-3 text-xs font-medium text-[#1E4D2B]">
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -610,6 +735,18 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                 </div>
               </div>
               <div>
+                <label className="block text-xs font-semibold text-[#382D28]">
+                  Course Thumbnail URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={courseThumbUrl}
+                  onChange={(e) => setCourseThumbUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
+                />
+              </div>
+              <div>
                 <label className="block text-xs font-semibold text-[#382D28]">Description</label>
                 <textarea
                   rows={3}
@@ -635,7 +772,7 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
               Create New Lesson
             </h2>
             <form onSubmit={handleCreateLesson} className="mt-4 flex flex-col gap-3.5">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-[#382D28]">Target Course</label>
                   <select
@@ -657,6 +794,16 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                     value={lessonNumber}
                     onChange={(e) => setLessonNumber(e.target.value)}
                     placeholder="05"
+                    className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#382D28]">Order</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={lessonSortOrder}
+                    onChange={(e) => setLessonSortOrder(Number(e.target.value) || 1)}
                     className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
                   />
                 </div>
@@ -720,6 +867,19 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
               </div>
 
               <div>
+                <label className="block text-xs font-semibold text-[#382D28]">
+                  Detailed Lesson Notes (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={lessonNotes}
+                  onChange={(e) => setLessonNotes(e.target.value)}
+                  placeholder="Additional explanation, examples, and guided study notes..."
+                  className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold text-[#382D28]">Key Grammar Explanation</label>
                 <textarea
                   rows={2}
@@ -730,11 +890,44 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                 />
               </div>
 
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#382D28]">
+                    Video URL (optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={lessonVideoUrl}
+                    onChange={(e) => setLessonVideoUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#382D28]">
+                    Upload Lesson Video (.mp4/.webm/.ogg, max 50 MB)
+                  </label>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/ogg"
+                    onChange={handleLessonVideoFileChange}
+                    className="mt-1 block w-full text-xs text-[#6B5B53] file:mr-3 file:rounded-lg file:border-0 file:bg-[#F3E8D8] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#382D28] hover:file:bg-[#C66B50] hover:file:text-white"
+                  />
+                  {lessonVideoFile && (
+                    <p className="mt-1 inline-flex items-center gap-1 text-xs text-[#1E4D2B]">
+                      <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lessonVideoFile.name}</span>
+                    </p>
+                  )}
+                </div>
+              </div>
+
               <button
                 type="submit"
-                className="self-start rounded-xl bg-[#382D28] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#382D28]/90"
+                disabled={uploadingLesson}
+                className="self-start rounded-xl bg-[#382D28] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#382D28]/90 disabled:opacity-60"
               >
-                Add Lesson to Course
+                {uploadingLesson ? 'Uploading & Saving...' : 'Add Lesson to Course'}
               </button>
             </form>
           </section>
@@ -747,6 +940,7 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
             <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
               {courses.map((c) => {
                 const cLessons = lessons.filter((l) => l.courseId === c.id);
+                const videoLessons = cLessons.filter((l) => l.videoStoragePath || l.videoUrl).length;
                 return (
                   <div
                     key={c.id}
@@ -759,7 +953,7 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                       {c.title}
                     </h4>
                     <p className="mt-1 text-xs text-[#6B5B53] tabular-nums">
-                      {cLessons.length} lessons · Instructor: {c.instructorName}
+                      {cLessons.length} lessons ({videoLessons} with video) · Instructor: {c.instructorName}
                     </p>
                   </div>
                 );
@@ -776,14 +970,17 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
               Upload PDF or Learning Material
             </h2>
             <p className="mt-1 text-xs text-[#6B5B53]">
-              Attach study worksheets, grammar sheets, or reading PDFs (up to 450 KB).
+              Attach study worksheets, grammar sheets, or reading PDFs (up to 5 MB).
             </p>
             <form onSubmit={handleUploadMaterial} className="mt-4 flex flex-col gap-3.5">
               <div>
                 <label className="block text-xs font-semibold text-[#382D28]">Target Course</label>
                 <select
                   value={matCourseId}
-                  onChange={(e) => setMatCourseId(e.target.value)}
+                  onChange={(e) => {
+                    setMatCourseId(e.target.value);
+                    setMatLessonId('');
+                  }}
                   className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
                 >
                   {courses.map((c) => (
@@ -791,6 +988,25 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                       {c.title}
                     </option>
                   ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#382D28]">
+                  Target Lesson (optional)
+                </label>
+                <select
+                  value={matLessonId}
+                  onChange={(e) => setMatLessonId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
+                >
+                  <option value="">Entire Course (General Resource)</option>
+                  {lessons
+                    .filter((l) => l.courseId === matCourseId)
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        Lesson {l.number}: {l.title}
+                      </option>
+                    ))}
                 </select>
               </div>
               <div>
@@ -864,16 +1080,16 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <a
-                        href={mat.resourceUrl}
-                        download={mat.fileName}
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadMaterial(mat)}
                         className="rounded-lg border border-[#382D28]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#382D28] hover:bg-[#F3E8D8]"
                       >
                         Download
-                      </a>
+                      </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteMaterial(mat.id)}
+                        onClick={() => void handleDeleteMaterial(mat)}
                         aria-label={`Delete ${mat.title}`}
                         className="rounded-lg p-1.5 text-[#912018] hover:bg-[#FEF3F2]"
                       >
@@ -900,7 +1116,10 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                   <label className="block text-xs font-semibold text-[#382D28]">Course</label>
                   <select
                     value={assessCourseId}
-                    onChange={(e) => setAssessCourseId(e.target.value)}
+                    onChange={(e) => {
+                      setAssessCourseId(e.target.value);
+                      setAssessLessonId('');
+                    }}
                     className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
                   >
                     {courses.map((c) => (
@@ -921,6 +1140,26 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                     <option value="QUIZ">Multiple-Choice Quiz</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#382D28]">
+                  Target Lesson (optional)
+                </label>
+                <select
+                  value={assessLessonId}
+                  onChange={(e) => setAssessLessonId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm text-[#382D28]"
+                >
+                  <option value="">Course-Level Assessment</option>
+                  {lessons
+                    .filter((l) => l.courseId === assessCourseId)
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        Lesson {l.number}: {l.title}
+                      </option>
+                    ))}
+                </select>
               </div>
 
               <div>
@@ -968,7 +1207,7 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                 />
               </div>
 
-              {assessType === 'QUIZ' && (
+              {assessType === 'QUIZ' ? (
                 <div className="rounded-xl border border-[#382D28]/10 bg-[#FAF7F1] p-4 space-y-3">
                   <p className="text-xs font-semibold text-[#A94F39]">
                     Quiz Questions ({draftQuestions.length} added)
@@ -1021,6 +1260,51 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                       Add Question
                     </button>
                   </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[#382D28]/10 bg-[#FAF7F1] p-4 space-y-3">
+                  <p className="text-xs font-semibold text-[#A94F39]">
+                    Structured Short-Answer Prompts (Optional · {draftShortQuestions.length} added)
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={shortAnswerPrompt}
+                      onChange={(e) => setShortAnswerPrompt(e.target.value)}
+                      placeholder="Add a guided short-answer prompt for students..."
+                      className="flex-1 rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddShortAnswerPrompt}
+                      className="rounded-lg bg-[#382D28] px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+                    >
+                      Add Prompt
+                    </button>
+                  </div>
+                  {draftShortQuestions.length > 0 && (
+                    <ul className="space-y-1.5 text-xs text-[#382D28]">
+                      {draftShortQuestions.map((sq, idx) => (
+                        <li
+                          key={sq.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5 border border-[#382D28]/10"
+                        >
+                          <span>
+                            {idx + 1}. {sq.prompt}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftShortQuestions((prev) => prev.filter((item) => item.id !== sq.id))
+                            }
+                            className="text-[#912018] hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
 
@@ -1105,9 +1389,40 @@ export function InstructorDashboard({ profile, onSignOut }: InstructorDashboardP
                       </div>
                     </div>
 
+                    {sub.questionResponses && sub.questionResponses.length > 0 && (
+                      <div className="mt-3 space-y-2">
+                        {sub.questionResponses.map((qr, idx) => (
+                          <div
+                            key={qr.questionId || idx}
+                            className="rounded-xl border border-[#382D28]/10 bg-white p-3.5 text-xs"
+                          >
+                            <p className="font-semibold text-[#A94F39]">
+                              Prompt {idx + 1}: {qr.prompt}
+                            </p>
+                            <p className="mt-1 whitespace-pre-line text-sm text-[#382D28]">
+                              {qr.response}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {sub.writtenResponse && (
                       <div className="mt-3 rounded-xl border border-[#382D28]/10 bg-white p-4 text-sm text-[#382D28]">
                         {sub.writtenResponse}
+                      </div>
+                    )}
+
+                    {sub.attachmentPath && (
+                      <div className="mt-3">
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadAttachment(sub)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#382D28]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#382D28] hover:bg-[#F3E8D8]"
+                        >
+                          <Download className="h-3.5 w-3.5 text-[#C66B50]" aria-hidden="true" />
+                          <span>Download Attachment: {sub.attachmentName || 'Student File'}</span>
+                        </button>
                       </div>
                     )}
 

@@ -273,6 +273,17 @@ export function LevelWorkspace({
                 {activeLesson.summary}
               </p>
 
+              {activeLesson.lessonNotes && (
+                <div className="mt-5 rounded-xl border border-[#382D28]/10 bg-white p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[#A94F39]">
+                    Study Notes
+                  </p>
+                  <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#382D28]">
+                    {activeLesson.lessonNotes}
+                  </p>
+                </div>
+              )}
+
               {/* Grammar Rule & Pattern */}
               <div className="mt-6 rounded-xl border border-[#382D28]/10 bg-[#FAF7F1] p-5">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#382D28]">

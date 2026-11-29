@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { ArrowLeft, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
-import { formatFirebaseAuthError, useAuth } from '../../context/AuthContext';
+import { formatSupabaseAuthError, useAuth } from '../../context/AuthContext';
 import { PageView, UserRole } from '../../types/learning';
 
 interface StaffSignInPageProps {
@@ -35,7 +35,7 @@ export function StaffSignInPage({ onNavigate, onAuthRedirect }: StaffSignInPageP
       const account = await signInWithEmail(email, password, 'staff');
       onAuthRedirect(account.role);
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
+      setError(formatSupabaseAuthError(err));
     } finally {
       setSubmitting(false);
     }
@@ -45,11 +45,9 @@ export function StaffSignInPage({ onNavigate, onAuthRedirect }: StaffSignInPageP
     setError(null);
     setSubmitting(true);
     try {
-      const account = await signInWithGoogle('beginner', 'staff');
-      onAuthRedirect(account.role);
+      await signInWithGoogle('beginner', 'staff');
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
+      setError(formatSupabaseAuthError(err));
       setSubmitting(false);
     }
   };

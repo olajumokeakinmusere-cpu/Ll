@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Loader2, ShieldAlert } from 'lucide-react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { AboutSection } from './components/AboutSection';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
@@ -10,6 +9,7 @@ import { LevelsSection } from './components/LevelsSection';
 import { LevelWorkspace } from './components/LevelWorkspace';
 import { Navbar } from './components/Navbar';
 import { PlacementModal } from './components/PlacementModal';
+import { SchemaSetupModal } from './components/SchemaSetupModal';
 import { WhyChooseSection } from './components/WhyChooseSection';
 import { RegisterPage } from './components/auth/RegisterPage';
 import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
@@ -19,7 +19,7 @@ import { AdminDashboard } from './components/dashboards/AdminDashboard';
 import { InstructorDashboard } from './components/dashboards/InstructorDashboard';
 import { StudentDashboard } from './components/dashboards/StudentDashboard';
 import { useAuth } from './context/AuthContext';
-import { db } from './lib/firebase';
+import { tryMarkPracticeLessonCompleted } from './lib/supabaseData';
 import {
   InfoModalType,
   LevelId,
@@ -42,11 +42,23 @@ function getDashboardForRole(role: UserRole): PageView {
 }
 
 export default function App() {
-  const { profile, authReady, signOutUser } = useAuth();
+  const {
+    authUser,
+    profile,
+    authReady,
+    schemaError,
+    passwordRecoveryMode,
+    refreshProfile,
+    signOutUser,
+  } = useAuth();
 
   const [activeView, setActiveView] = useState<PageView>('home');
   const [placementOpen, setPlacementOpen] = useState(false);
   const [infoModal, setInfoModal] = useState<InfoModalType>(null);
+  const [schemaModalOpen, setSchemaModalOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('schema') === '1';
+  });
 
   const [progress, setProgress] = useState<ProgressState>(() => {
     try {
@@ -57,7 +69,7 @@ export default function App() {
     }
   });
 
-  // Sync local progress display with Firestore user completedLessonIds when signed in
+  // Sync local progress display with Supabase profile completedLessonIds when signed in
   useEffect(() => {
     if (profile?.completedLessonIds?.length) {
       setProgress((prev) => ({
@@ -77,9 +89,16 @@ export default function App() {
     }
   }, [progress]);
 
+  // Redirect into password recovery view when arriving from a Supabase reset link
+  useEffect(() => {
+    if (passwordRecoveryMode && activeView !== 'reset-password') {
+      setActiveView('reset-password');
+    }
+  }, [passwordRecoveryMode, activeView]);
+
   // Redirect signed-in user away from auth pages to their role dashboard
   useEffect(() => {
-    if (!authReady || !profile) return;
+    if (!authReady || !profile || passwordRecoveryMode) return;
     if (
       activeView === 'signin' ||
       activeView === 'register' ||
@@ -88,7 +107,7 @@ export default function App() {
     ) {
       setActiveView(getDashboardForRole(profile.role));
     }
-  }, [authReady, profile, activeView]);
+  }, [authReady, profile, activeView, passwordRecoveryMode]);
 
   const handleNavigate = (view: PageView) => {
     setActiveView(view);
@@ -142,13 +161,11 @@ export default function App() {
         : [...prev.completedLessonIds, lessonId];
 
       if (profile && profile.status === 'ACTIVE') {
-        const merged = Array.from(
-          new Set([...(profile.completedLessonIds || []), lessonId])
-        );
-        updateDoc(doc(db, 'users', profile.uid), {
-          completedLessonIds: merged,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
+        void tryMarkPracticeLessonCompleted(profile.uid, lessonId).then((synced) => {
+          if (synced) {
+            void refreshProfile();
+          }
+        });
       }
 
       return {
@@ -183,22 +200,60 @@ export default function App() {
     }
 
     if (!profile) {
+      if (authUser && schemaError) {
+        return (
+          <main className="flex min-h-screen items-center justify-center bg-[#FAF7F1] px-4 pt-24 pb-16">
+            <div className="max-w-lg rounded-2xl border border-[#C66B50]/25 bg-white p-8 text-center shadow-xs">
+              <ShieldAlert className="mx-auto h-10 w-10 text-[#A94F39]" aria-hidden="true" />
+              <h1 className="mt-4 font-serif text-2xl font-semibold text-[#382D28]">
+                Database Schema Setup Required
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-[#6B5B53]">{schemaError}</p>
+              <div className="mt-6 flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSchemaModalOpen(true)}
+                  className="rounded-xl bg-[#382D28] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#382D28]/90"
+                >
+                  Copy / Download SQL Schema
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshProfile()}
+                  className="rounded-xl bg-[#C66B50] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#A94F39]"
+                >
+                  Retry Connection
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="rounded-xl border border-[#382D28]/20 bg-white px-5 py-2.5 text-sm font-semibold text-[#382D28] hover:bg-[#F3E8D8]"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+          </main>
+        );
+      }
+
       return (
         <SignInPage onNavigate={handleNavigate} onAuthRedirect={handleAuthRedirect} />
       );
     }
 
-    if (profile.status === 'SUSPENDED') {
+    if (profile.status === 'SUSPENDED' || profile.status === 'DEACTIVATED') {
       return (
         <main className="flex min-h-screen items-center justify-center bg-[#FAF7F1] px-4 pt-24 pb-16">
           <div className="max-w-md rounded-2xl border border-[#B42318]/20 bg-white p-8 text-center shadow-xs">
             <ShieldAlert className="mx-auto h-10 w-10 text-[#B42318]" aria-hidden="true" />
             <h1 className="mt-4 font-serif text-2xl font-semibold text-[#382D28]">
-              Account Suspended
+              {profile.status === 'DEACTIVATED' ? 'Account Deactivated' : 'Account Suspended'}
             </h1>
             <p className="mt-2 text-sm text-[#6B5B53]">
-              Your account has been suspended by an administrator. Please contact LinguaLearn
-              support for assistance.
+              {profile.status === 'DEACTIVATED'
+                ? 'This account has been deactivated while preserving historical learning records. Please contact LinguaLearn support for assistance.'
+                : 'Your account has been suspended by an administrator. Please contact LinguaLearn support for assistance.'}
             </p>
             <button
               type="button"
@@ -346,6 +401,8 @@ export default function App() {
       />
 
       <InfoModal infoType={infoModal} onClose={() => setInfoModal(null)} />
+
+      <SchemaSetupModal isOpen={schemaModalOpen} onClose={() => setSchemaModalOpen(false)} />
     </div>
   );
 }

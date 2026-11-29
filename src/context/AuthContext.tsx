@@ -1,56 +1,51 @@
 import {
   createContext,
   ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
 } from 'react';
+import { User } from '@supabase/supabase-js';
+import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
 import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  reload,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  User,
-} from 'firebase/auth';
-import {
-  doc,
-  getDoc,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-} from '../lib/firebase';
-import { LevelId, UserAccount, UserRole } from '../types/learning';
+  clearSupabaseSessionActivity,
+  fetchProfileById,
+  formatSupabaseAuthError,
+  isSupabaseSchemaMissingError,
+  isSupabaseSessionStale,
+  refreshSupabaseVerificationStatus,
+  registerStudentWithSupabase,
+  resendSupabaseVerificationEmail,
+  sendSupabasePasswordReset,
+  signInWithSupabaseEmail,
+  signInWithSupabaseGoogle,
+  signOutSupabase,
+  touchSupabaseSessionActivity,
+  updateSupabasePassword,
+  updateSupabaseUserProfile,
+  uploadProfileAvatar,
+} from '../lib/supabaseAuth';
+import { LevelId, UserAccount } from '../types/learning';
 
-const SESSION_TIMESTAMP_KEY = 'lingualearn_session_active_at';
-const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours inactivity limit
-const BOOTSTRAP_ADMIN_EMAIL = 'akinmuseresarah@gmail.com';
+const OAUTH_PORTAL_KEY = 'lingualearn_oauth_portal';
 
 interface AuthContextValue {
-  firebaseUser: User | null;
+  authUser: User | null;
   profile: UserAccount | null;
   authReady: boolean;
+  schemaError: string | null;
+  passwordRecoveryMode: boolean;
   sessionExpiredNotice: string | null;
   clearSessionNotice: () => void;
+  refreshProfile: () => Promise<void>;
   registerStudent: (params: {
     fullName: string;
     email: string;
     password: string;
     learningLevel: LevelId;
-  }) => Promise<UserAccount>;
+  }) => Promise<{ account: UserAccount | null; requiresEmailConfirmation: boolean }>;
   signInWithEmail: (
     email: string,
     password: string,
@@ -59,13 +54,17 @@ interface AuthContextValue {
   signInWithGoogle: (
     preferredLevel?: LevelId,
     requiredPortal?: 'student' | 'staff'
-  ) => Promise<UserAccount>;
+  ) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
+  completePasswordRecovery: (newPassword: string) => Promise<void>;
   updateUserProfile: (updates: {
     fullName: string;
     learningLevel: LevelId;
     bio?: string;
+    avatarUrl?: string;
+    avatarPath?: string | null;
   }) => Promise<void>;
+  uploadAvatar: (file: File) => Promise<string>;
   resendVerificationEmail: () => Promise<void>;
   refreshVerificationStatus: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
@@ -73,336 +72,324 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-export function formatFirebaseAuthError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: string }).code)
-      : '';
-
-  switch (code) {
-    case 'auth/email-already-in-use':
-      return 'An account with this email address already exists. Please sign in instead.';
-    case 'auth/invalid-email':
-      return 'Please enter a valid email address.';
-    case 'auth/weak-password':
-      return 'Password should be at least 6 characters long.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Incorrect email address or password. Please verify your credentials or reset your password.';
-    case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a few moments before trying again.';
-    case 'auth/popup-closed-by-user':
-      return 'Sign-in window was closed before completing authentication.';
-    case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in your Firebase Console (Authentication → Sign-in method → Email/Password). Please enable it or use Google Sign-In.';
-    default:
-      if (error instanceof Error && error.message) {
-        return error.message;
-      }
-      return 'Authentication could not be completed. Please try again.';
-  }
-}
+export { formatSupabaseAuthError };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserAccount | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
 
-  const touchSession = () => {
-    try {
-      localStorage.setItem(SESSION_TIMESTAMP_KEY, String(Date.now()));
-    } catch {
-      // Ignore storage failures
+  const loadProfileForUser = useCallback(async (user: User | null) => {
+    if (!user) {
+      setAuthUser(null);
+      setProfile(null);
+      setSchemaError(null);
+      setAuthReady(true);
+      return;
     }
-  };
 
-  useEffect(() => {
-    let unsubProfile: (() => void) | null = null;
+    if (isSupabaseSessionStale()) {
+      clearSupabaseSessionActivity();
+      await signOutSupabase().catch(() => {});
+      setSessionExpiredNotice('Your session expired for security. Please sign in again.');
+      setAuthUser(null);
+      setProfile(null);
+      setAuthReady(true);
+      return;
+    }
 
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      if (unsubProfile) {
-        unsubProfile();
-        unsubProfile = null;
+    touchSupabaseSessionActivity();
+    setAuthUser(user);
+
+    try {
+      const account = await fetchProfileById(user.id);
+      if (!account) {
+        setProfile(null);
+        setSchemaError(
+          'Your user profile record was not found in public.profiles yet. Ensure supabase/schema.sql triggers are installed.'
+        );
+        setAuthReady(true);
+        return;
       }
 
-      if (!user) {
-        setFirebaseUser(null);
+      // Enforce staff portal separation if returning from an OAuth redirect
+      let oauthPortal: string | null = null;
+      try {
+        oauthPortal = sessionStorage.getItem(OAUTH_PORTAL_KEY);
+        if (oauthPortal) sessionStorage.removeItem(OAUTH_PORTAL_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (oauthPortal === 'staff' && account.role === 'STUDENT') {
+        await signOutSupabase().catch(() => {});
+        setSessionExpiredNotice(
+          'Access denied: This account has a Student role. Staff workspaces require an Instructor or Administrator account.'
+        );
+        setAuthUser(null);
         setProfile(null);
         setAuthReady(true);
         return;
       }
 
-      // Check session expiration window
-      try {
-        const lastActiveRaw = localStorage.getItem(SESSION_TIMESTAMP_KEY);
-        if (lastActiveRaw) {
-          const elapsed = Date.now() - Number(lastActiveRaw);
-          if (elapsed > SESSION_MAX_AGE_MS) {
-            localStorage.removeItem(SESSION_TIMESTAMP_KEY);
-            await signOut(auth);
-            setSessionExpiredNotice('Your session expired for security. Please sign in again.');
-            setFirebaseUser(null);
-            setProfile(null);
-            setAuthReady(true);
-            return;
-          }
-        }
-        touchSession();
-      } catch {
-        // Continue normally
+      setSchemaError(null);
+      setProfile(account);
+      setAuthReady(true);
+    } catch (err) {
+      if (isSupabaseSchemaMissingError(err)) {
+        setSchemaError(
+          'Supabase database tables are awaiting setup. Execute supabase/schema.sql in your Supabase SQL Editor and refresh.'
+        );
+      } else {
+        setSchemaError(formatSupabaseAuthError(err));
+      }
+      setProfile(null);
+      setAuthReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setSchemaError(
+        'Supabase environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY) are not configured.'
+      );
+      setAuthReady(true);
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    let mounted = true;
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const hash = window.location.hash || '';
+      if (params.get('auth_action') === 'recovery' || hash.includes('type=recovery')) {
+        setPasswordRecoveryMode(true);
+      }
+    }
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        return loadProfileForUser(data.session?.user ?? null);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setAuthReady(true);
+      });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
       }
 
-      setFirebaseUser(user);
+      if (event === 'SIGNED_OUT') {
+        setPasswordRecoveryMode(false);
+        setAuthUser(null);
+        setProfile(null);
+        setSchemaError(null);
+        setAuthReady(true);
+        return;
+      }
 
-      // Ensure user document exists or subscribe to live profile updates
-      const userRef = doc(db, 'users', user.uid);
-      unsubProfile = onSnapshot(
-        userRef,
-        async (snap) => {
-          if (snap.exists()) {
-            setProfile(snap.data() as UserAccount);
-            setAuthReady(true);
-          } else {
-            // Auto-create profile if signed in via Google or missing doc
-            const isBootstrapAdmin =
-              user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified;
-            const defaultRole: UserRole = isBootstrapAdmin ? 'ADMINISTRATOR' : 'STUDENT';
-            const fallbackName =
-              user.displayName?.trim() ||
-              user.email?.split('@')[0]?.replace(/[._-]/g, ' ') ||
-              'LinguaLearn Learner';
-
-            try {
-              await setDoc(userRef, {
-                uid: user.uid,
-                fullName: fallbackName,
-                email: (user.email || '').toLowerCase(),
-                role: defaultRole,
-                status: 'ACTIVE',
-                learningLevel: 'beginner',
-                bio: '',
-                badges: [],
-                completedLessonIds: [],
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            } catch (err) {
-              handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
-            }
-          }
-        },
-        (err) => {
-          handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      // Avoid blocking Supabase auth callback directly
+      setTimeout(() => {
+        if (mounted) {
+          void loadProfileForUser(session?.user ?? null);
         }
-      );
+      }, 0);
     });
 
     return () => {
-      if (unsubProfile) unsubProfile();
-      unsubAuth();
+      mounted = false;
+      authListener.subscription.unsubscribe();
     };
+  }, [loadProfileForUser]);
+
+  const refreshProfile = useCallback(async () => {
+    if (!authUser) return;
+    try {
+      const latest = await fetchProfileById(authUser.id);
+      if (latest) {
+        setProfile(latest);
+        setSchemaError(null);
+      }
+    } catch (err) {
+      if (isSupabaseSchemaMissingError(err)) {
+        setSchemaError(
+          'Supabase database tables are awaiting setup. Execute supabase/schema.sql in your Supabase SQL Editor and refresh.'
+        );
+      }
+    }
+  }, [authUser]);
+
+  const registerStudent = useCallback(
+    async (params: {
+      fullName: string;
+      email: string;
+      password: string;
+      learningLevel: LevelId;
+    }) => {
+      const result = await registerStudentWithSupabase(params);
+      if (result.user) {
+        setAuthUser(result.user);
+      }
+      if (result.account) {
+        setProfile(result.account);
+        setSchemaError(null);
+      }
+      return {
+        account: result.account,
+        requiresEmailConfirmation: result.requiresEmailConfirmation,
+      };
+    },
+    []
+  );
+
+  const signInWithEmail = useCallback(
+    async (
+      email: string,
+      password: string,
+      requiredPortal?: 'student' | 'staff'
+    ): Promise<UserAccount> => {
+      const account = await signInWithSupabaseEmail(email, password, requiredPortal);
+      const supabase = getSupabaseClient();
+      const { data } = await supabase.auth.getUser();
+      setAuthUser(data.user ?? null);
+      setProfile(account);
+      setSchemaError(null);
+      return account;
+    },
+    []
+  );
+
+  const signInWithGoogle = useCallback(
+    async (
+      preferredLevel: LevelId = 'beginner',
+      requiredPortal: 'student' | 'staff' = 'student'
+    ) => {
+      try {
+        sessionStorage.setItem(OAUTH_PORTAL_KEY, requiredPortal);
+      } catch {
+        // Ignore storage errors
+      }
+      await signInWithSupabaseGoogle(preferredLevel, requiredPortal);
+    },
+    []
+  );
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    await sendSupabasePasswordReset(email);
   }, []);
 
-  const ensureUserDocument = async (
-    user: User,
-    options?: { fullName?: string; learningLevel?: LevelId }
-  ): Promise<UserAccount> => {
-    const userRef = doc(db, 'users', user.uid);
-    let snap;
-    try {
-      snap = await getDoc(userRef);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+  const completePasswordRecovery = useCallback(async (newPassword: string) => {
+    await updateSupabasePassword(newPassword);
+    setPasswordRecoveryMode(false);
+    if (typeof window !== 'undefined' && window.location.search.includes('auth_action=recovery')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('auth_action');
+      window.history.replaceState({}, '', url.pathname + url.search);
     }
+  }, []);
 
-    if (snap.exists()) {
-      return snap.data() as UserAccount;
-    }
+  const updateUserProfile = useCallback(
+    async (updates: {
+      fullName: string;
+      learningLevel: LevelId;
+      bio?: string;
+      avatarUrl?: string;
+      avatarPath?: string | null;
+    }) => {
+      if (!authUser) {
+        throw new Error('You must be signed in to update your profile.');
+      }
+      const updated = await updateSupabaseUserProfile(authUser.id, updates);
+      setProfile(updated);
+    },
+    [authUser]
+  );
 
-    const isBootstrapAdmin =
-      user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified;
-    const role: UserRole = isBootstrapAdmin ? 'ADMINISTRATOR' : 'STUDENT';
-    const fullName =
-      options?.fullName?.trim() ||
-      user.displayName?.trim() ||
-      user.email?.split('@')[0] ||
-      'LinguaLearn Learner';
+  const uploadAvatar = useCallback(
+    async (file: File): Promise<string> => {
+      if (!authUser) {
+        throw new Error('You must be signed in to upload a profile picture.');
+      }
+      const { account, signedUrl } = await uploadProfileAvatar(authUser.id, file);
+      setProfile(account);
+      return signedUrl;
+    },
+    [authUser]
+  );
 
-    const newProfilePayload = {
-      uid: user.uid,
-      fullName,
-      email: (user.email || '').toLowerCase(),
-      role,
-      status: 'ACTIVE' as const,
-      learningLevel: options?.learningLevel || 'beginner',
-      bio: '',
-      badges: [],
-      completedLessonIds: [],
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
+  const resendVerificationEmail = useCallback(async () => {
+    const email = authUser?.email || profile?.email;
+    if (!email) return;
+    await resendSupabaseVerificationEmail(email);
+  }, [authUser?.email, profile?.email]);
 
-    try {
-      await setDoc(userRef, newProfilePayload);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
-    }
+  const refreshVerificationStatus = useCallback(async () => {
+    if (!authUser) return false;
+    const verified = await refreshSupabaseVerificationStatus();
+    const supabase = getSupabaseClient();
+    const { data } = await supabase.auth.getUser();
+    if (data.user) setAuthUser(data.user);
+    return verified;
+  }, [authUser]);
 
-    return {
-      ...newProfilePayload,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-  };
-
-  const registerStudent = async (params: {
-    fullName: string;
-    email: string;
-    password: string;
-    learningLevel: LevelId;
-  }): Promise<UserAccount> => {
-    const cred = await createUserWithEmailAndPassword(
-      auth,
-      params.email.trim(),
-      params.password
-    );
-    await updateProfile(cred.user, { displayName: params.fullName.trim() });
-    await sendEmailVerification(cred.user).catch(() => {});
-    touchSession();
-    const account = await ensureUserDocument(cred.user, {
-      fullName: params.fullName.trim(),
-      learningLevel: params.learningLevel,
-    });
-    setProfile(account);
-    return account;
-  };
-
-  const signInWithEmail = async (
-    email: string,
-    password: string,
-    requiredPortal?: 'student' | 'staff'
-  ): Promise<UserAccount> => {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    touchSession();
-    const account = await ensureUserDocument(cred.user);
-
-    if (account.status === 'SUSPENDED') {
-      await signOut(auth);
-      throw new Error(
-        'This account has been suspended by an administrator. Please contact support for assistance.'
-      );
-    }
-
-    if (requiredPortal === 'staff' && account.role === 'STUDENT') {
-      await signOut(auth);
-      throw new Error(
-        'Access denied: This account is registered as a Student. Please use the standard Student Sign In page.'
-      );
-    }
-
-    setProfile(account);
-    return account;
-  };
-
-  const signInWithGoogle = async (
-    preferredLevel: LevelId = 'beginner',
-    requiredPortal?: 'student' | 'staff'
-  ): Promise<UserAccount> => {
-    const cred = await signInWithPopup(auth, googleProvider);
-    touchSession();
-    const account = await ensureUserDocument(cred.user, {
-      learningLevel: preferredLevel,
-    });
-
-    if (account.status === 'SUSPENDED') {
-      await signOut(auth);
-      throw new Error(
-        'This account has been suspended by an administrator. Please contact support for assistance.'
-      );
-    }
-
-    if (requiredPortal === 'staff' && account.role === 'STUDENT') {
-      await signOut(auth);
-      throw new Error(
-        'Access denied: This Google account has a Student role. Staff dashboards require an Instructor or Administrator account.'
-      );
-    }
-
-    setProfile(account);
-    return account;
-  };
-
-  const sendPasswordReset = async (email: string) => {
-    await sendPasswordResetEmail(auth, email.trim());
-  };
-
-  const updateUserProfile = async (updates: {
-    fullName: string;
-    learningLevel: LevelId;
-    bio?: string;
-  }) => {
-    if (!firebaseUser) throw new Error('You must be signed in to update your profile.');
-    const trimmedName = updates.fullName.trim();
-    if (trimmedName.length < 2) {
-      throw new Error('Full name must be at least 2 characters.');
-    }
-
-    await updateProfile(firebaseUser, { displayName: trimmedName });
-
-    const path = `users/${firebaseUser.uid}`;
-    try {
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        fullName: trimmedName,
-        learningLevel: updates.learningLevel,
-        bio: (updates.bio ?? '').trim().slice(0, 400),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
-    }
-  };
-
-  const resendVerificationEmail = async () => {
-    if (!firebaseUser) return;
-    await sendEmailVerification(firebaseUser);
-  };
-
-  const refreshVerificationStatus = async () => {
-    if (!firebaseUser) return false;
-    await reload(firebaseUser);
-    return auth.currentUser?.emailVerified ?? false;
-  };
-
-  const signOutUser = async () => {
-    try {
-      localStorage.removeItem(SESSION_TIMESTAMP_KEY);
-    } catch {
-      // Ignore storage error
-    }
-    await signOut(auth);
+  const signOutUser = useCallback(async () => {
+    await signOutSupabase();
+    setPasswordRecoveryMode(false);
     setProfile(null);
-    setFirebaseUser(null);
-  };
+    setAuthUser(null);
+    setSchemaError(null);
+  }, []);
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      firebaseUser,
+      authUser,
       profile,
       authReady,
+      schemaError,
+      passwordRecoveryMode,
       sessionExpiredNotice,
       clearSessionNotice: () => setSessionExpiredNotice(null),
+      refreshProfile,
       registerStudent,
       signInWithEmail,
       signInWithGoogle,
       sendPasswordReset,
+      completePasswordRecovery,
       updateUserProfile,
+      uploadAvatar,
       resendVerificationEmail,
       refreshVerificationStatus,
       signOutUser,
     }),
-    [firebaseUser, profile, authReady, sessionExpiredNotice]
+    [
+      authUser,
+      profile,
+      authReady,
+      schemaError,
+      passwordRecoveryMode,
+      sessionExpiredNotice,
+      refreshProfile,
+      registerStudent,
+      signInWithEmail,
+      signInWithGoogle,
+      sendPasswordReset,
+      completePasswordRecovery,
+      updateUserProfile,
+      uploadAvatar,
+      resendVerificationEmail,
+      refreshVerificationStatus,
+      signOutUser,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

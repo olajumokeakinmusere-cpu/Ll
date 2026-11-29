@@ -1,16 +1,25 @@
-import { FormEvent, useState } from 'react';
-import { CheckCircle2, KeyRound, Loader2, MailCheck } from 'lucide-react';
-import { formatFirebaseAuthError, useAuth } from '../../context/AuthContext';
+import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { Calendar, Camera, CheckCircle2, KeyRound, Loader2, MailCheck } from 'lucide-react';
+import { formatSupabaseAuthError, useAuth } from '../../context/AuthContext';
+import { resolveProfileAvatarUrl } from '../../lib/supabaseAuth';
 import { LevelId, UserAccount } from '../../types/learning';
 
 interface ProfileSectionProps {
   profile: UserAccount;
 }
 
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'LL';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export function ProfileSection({ profile }: ProfileSectionProps) {
   const {
-    firebaseUser,
+    authUser,
     updateUserProfile,
+    uploadAvatar,
     sendPasswordReset,
     resendVerificationEmail,
     refreshVerificationStatus,
@@ -19,6 +28,8 @@ export function ProfileSection({ profile }: ProfileSectionProps) {
   const [fullName, setFullName] = useState(profile.fullName);
   const [learningLevel, setLearningLevel] = useState<LevelId>(profile.learningLevel);
   const [bio, setBio] = useState(profile.bio || '');
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,8 +37,54 @@ export function ProfileSection({ profile }: ProfileSectionProps) {
   const [resetSent, setResetSent] = useState(false);
   const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
   const [isEmailVerified, setIsEmailVerified] = useState(
-    firebaseUser?.emailVerified ?? false
+    Boolean(authUser?.email_confirmed_at)
   );
+
+  useEffect(() => {
+    setFullName(profile.fullName);
+    setLearningLevel(profile.learningLevel);
+    setBio(profile.bio || '');
+  }, [profile.fullName, profile.learningLevel, profile.bio]);
+
+  useEffect(() => {
+    let active = true;
+    void resolveProfileAvatarUrl(profile.avatarPath, profile.avatarUrl).then((url) => {
+      if (active) setAvatarPreviewUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile.avatarPath, profile.avatarUrl]);
+
+  const memberSince =
+    typeof profile.createdAt === 'string' && profile.createdAt
+      ? new Date(profile.createdAt).toLocaleDateString(undefined, {
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        })
+      : null;
+
+  const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setError(null);
+    setSaveMessage(null);
+    setUploadingAvatar(true);
+    try {
+      const signedUrl = await uploadAvatar(file);
+      if (signedUrl) {
+        setAvatarPreviewUrl(signedUrl);
+      }
+      setSaveMessage('Profile picture updated successfully.');
+    } catch (err) {
+      setError(formatSupabaseAuthError(err));
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -39,7 +96,7 @@ export function ProfileSection({ profile }: ProfileSectionProps) {
       await updateUserProfile({ fullName, learningLevel, bio });
       setSaveMessage('Your profile changes have been saved.');
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
+      setError(formatSupabaseAuthError(err));
     } finally {
       setSaving(false);
     }
@@ -51,7 +108,7 @@ export function ProfileSection({ profile }: ProfileSectionProps) {
       await sendPasswordReset(profile.email);
       setResetSent(true);
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
+      setError(formatSupabaseAuthError(err));
     }
   };
 
@@ -61,27 +118,70 @@ export function ProfileSection({ profile }: ProfileSectionProps) {
       await resendVerificationEmail();
       setVerifyMessage('Verification email sent. Check your inbox and refresh status below.');
     } catch (err) {
-      setVerifyMessage(formatFirebaseAuthError(err));
+      setVerifyMessage(formatSupabaseAuthError(err));
     }
   };
 
   const handleRefreshVerify = async () => {
-    const verified = await refreshVerificationStatus();
-    setIsEmailVerified(verified);
-    setVerifyMessage(
-      verified ? 'Email verified successfully.' : 'Email is not yet verified. Check your inbox.'
-    );
+    try {
+      const verified = await refreshVerificationStatus();
+      setIsEmailVerified(verified);
+      setVerifyMessage(
+        verified ? 'Email verified successfully.' : 'Email is not yet verified. Check your inbox.'
+      );
+    } catch (err) {
+      setVerifyMessage(formatSupabaseAuthError(err));
+    }
   };
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <section className="rounded-2xl border border-[#382D28]/10 bg-white p-6 sm:p-8 lg:col-span-7">
-        <h2 className="font-serif text-xl font-semibold text-[#382D28]">
-          Account & Profile Details
-        </h2>
-        <p className="mt-1 text-sm text-[#6B5B53]">
-          Update your display name, learning preferences, and study biography.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#382D28]/10 pb-6">
+          <div className="flex items-center gap-4">
+            <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#382D28]/15 bg-[#F3E8D8] font-serif text-lg font-semibold text-[#382D28]">
+              {avatarPreviewUrl ? (
+                <img
+                  src={avatarPreviewUrl}
+                  alt={profile.fullName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span>{getInitials(profile.fullName)}</span>
+              )}
+            </div>
+            <div>
+              <h2 className="font-serif text-xl font-semibold text-[#382D28]">
+                Account & Profile Details
+              </h2>
+              <p className="mt-0.5 text-sm text-[#6B5B53]">
+                Update your profile photo, display name, and study biography.
+              </p>
+              {memberSince && (
+                <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[#6B5B53]">
+                  <Calendar className="h-3.5 w-3.5 text-[#C66B50]" aria-hidden="true" />
+                  <span>Member since {memberSince}</span>
+                </p>
+              )}
+            </div>
+          </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3.5 py-2 text-xs font-semibold text-[#382D28] hover:bg-[#F3E8D8] transition-colors">
+            {uploadingAvatar ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Camera className="h-3.5 w-3.5 text-[#C66B50]" aria-hidden="true" />
+            )}
+            <span>{uploadingAvatar ? 'Uploading...' : 'Upload Photo'}</span>
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              disabled={uploadingAvatar}
+              onChange={handleAvatarChange}
+              className="sr-only"
+            />
+          </label>
+        </div>
 
         <form onSubmit={handleSaveProfile} className="mt-6 flex flex-col gap-4">
           <div>

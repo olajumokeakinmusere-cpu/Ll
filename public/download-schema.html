@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LinguaLearn — Download Supabase SQL Schema</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #faf7f1;
+        color: #382d28;
+        display: flex;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 640px;
+        width: 100%;
+        background: #ffffff;
+        border: 1px solid #e6d7c5;
+        border-radius: 16px;
+        padding: 32px;
+        box-shadow: 0 12px 32px rgba(56, 45, 40, 0.08);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        color: #382d28;
+      }
+      p {
+        margin: 0 0 20px;
+        line-height: 1.6;
+        color: #5b4d46;
+      }
+      .meta {
+        background: #f3e8d8;
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-size: 14px;
+        margin-bottom: 24px;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      button,
+      a.btn {
+        appearance: none;
+        border: none;
+        border-radius: 10px;
+        padding: 12px 18px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .primary {
+        background: #c66b50;
+        color: #ffffff;
+      }
+      .primary:hover {
+        background: #a94f39;
+      }
+      .secondary {
+        background: #f3e8d8;
+        color: #382d28;
+      }
+      .secondary:hover {
+        background: #e9d9c4;
+      }
+      .status {
+        min-height: 20px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #2e6f40;
+      }
+      .error {
+        color: #a94f39;
+      }
+      ol {
+        margin: 16px 0 0;
+        padding-left: 20px;
+        color: #5b4d46;
+        line-height: 1.6;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>LinguaLearn Supabase Schema</h1>
+      <p>
+        Use the buttons below to download the complete, untruncated SQL file or copy all
+        statements directly to your clipboard for Supabase SQL Editor.
+      </p>
+
+      <div id="meta" class="meta">Verifying schema file...</div>
+
+      <div class="actions">
+        <button id="copyBtn" class="primary" type="button">Copy Complete SQL to Clipboard</button>
+        <a
+          class="btn secondary"
+          href="/lingualearn-supabase-schema.txt"
+          download="lingualearn-supabase-schema.txt"
+        >
+          Download .txt File (Easy to Open)
+        </a>
+        <a
+          class="btn secondary"
+          href="/lingualearn-supabase-schema.sql"
+          download="lingualearn-supabase-schema.sql"
+        >
+          Download .sql File
+        </a>
+      </div>
+
+      <div id="status" class="status"></div>
+
+      <textarea
+        id="sqlBox"
+        readonly
+        aria-label="Complete Supabase SQL Schema"
+        style="width:100%;height:180px;margin-top:12px;padding:12px;border:1px solid #e6d7c5;border-radius:10px;background:#faf7f1;color:#382d28;font-family:monospace;font-size:12px;box-sizing:border-box;"
+        placeholder="Loading complete SQL schema..."
+      ></textarea>
+
+      <ol>
+        <li>Click <strong>Copy Complete SQL to Clipboard</strong> above (or tap inside the box, Select All, and Copy).</li>
+        <li>Open <strong>Supabase Dashboard &rarr; SQL Editor &rarr; New Query</strong> and paste (<code>Ctrl+V</code> / <code>Cmd+V</code>).</li>
+        <li>Click <strong>Run</strong>. Note: phones and some PCs cannot open <code>.sql</code> files directly when tapped &mdash; use <strong>Copy Complete SQL</strong> or the <code>.txt</code> download instead.</li>
+      </ol>
+    </main>
+
+    <script>
+      let sqlText = '';
+      const sqlBox = document.getElementById('sqlBox');
+
+      async function loadSql() {
+        const metaEl = document.getElementById('meta');
+        try {
+          const res = await fetch('/lingualearn-supabase-schema.txt', { cache: 'no-store' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          sqlText = await res.text();
+          sqlBox.value = sqlText;
+          const lines = sqlText.split('\n').length - 1;
+          metaEl.textContent =
+            'Loaded complete schema: ' +
+            lines.toLocaleString() +
+            ' lines (' +
+            sqlText.length.toLocaleString() +
+            ' characters).';
+        } catch (err) {
+          metaEl.classList.add('error');
+          metaEl.textContent = 'Could not load schema file: ' + (err && err.message ? err.message : err);
+        }
+      }
+
+      document.getElementById('copyBtn').addEventListener('click', async () => {
+        const statusEl = document.getElementById('status');
+        statusEl.classList.remove('error');
+        if (!sqlText) {
+          await loadSql();
+        }
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(sqlText);
+            statusEl.textContent = 'Copied complete SQL (' + sqlText.length.toLocaleString() + ' characters) to clipboard.';
+            return;
+          }
+          throw new Error('Clipboard API unavailable');
+        } catch {
+          try {
+            sqlBox.focus();
+            sqlBox.select();
+            sqlBox.setSelectionRange(0, sqlBox.value.length);
+            const ok = document.execCommand('copy');
+            if (ok) {
+              statusEl.textContent = 'Copied complete SQL (' + sqlText.length.toLocaleString() + ' characters) to clipboard.';
+              return;
+            }
+          } catch {}
+          statusEl.classList.add('error');
+          statusEl.textContent = 'Text is selected in the box below — press Ctrl+C / Cmd+C (or tap Copy) or use "Download .txt File".';
+        }
+      });
+
+      loadSql();
+    </script>
+  </body>
+</html>

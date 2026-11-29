@@ -1,5 +1,6 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { LucideIcon, LogOut, Menu, X } from 'lucide-react';
+import { resolveProfileAvatarUrl } from '../../lib/supabaseAuth';
 import { UserAccount } from '../../types/learning';
 
 export interface SidebarNavItem<T extends string> {
@@ -19,6 +20,13 @@ interface DashboardLayoutProps<T extends string> {
   children: ReactNode;
 }
 
+function getSidebarInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'LL';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export function DashboardLayout<T extends string>({
   profile,
   roleTitle,
@@ -30,18 +38,38 @@ export function DashboardLayout<T extends string>({
   children,
 }: DashboardLayoutProps<T>) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void resolveProfileAvatarUrl(profile.avatarPath, profile.avatarUrl).then((url) => {
+      if (active) setAvatarUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile.avatarPath, profile.avatarUrl]);
 
   const activeLabel = items.find((i) => i.id === activeTab)?.label ?? 'Dashboard';
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col justify-between p-5">
       <div>
-        <div className="border-b border-[#382D28]/10 pb-4">
-          <p className="text-xs font-medium text-[#A94F39]">{roleTitle}</p>
-          <p className="mt-1 truncate font-serif text-lg font-semibold text-[#382D28]">
-            {profile.fullName}
-          </p>
-          <p className="truncate text-xs text-[#6B5B53]">{profile.email}</p>
+        <div className="flex items-center gap-3 border-b border-[#382D28]/10 pb-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#382D28]/15 bg-[#F3E8D8] font-serif text-sm font-semibold text-[#382D28]">
+            {avatarUrl ? (
+              <img src={avatarUrl} alt={profile.fullName} className="h-full w-full object-cover" />
+            ) : (
+              <span>{getSidebarInitials(profile.fullName)}</span>
+            )}
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#A94F39]">{roleTitle}</p>
+            <p className="mt-0.5 truncate font-serif text-base font-semibold text-[#382D28]">
+              {profile.fullName}
+            </p>
+            <p className="truncate text-xs text-[#6B5B53]">{profile.email}</p>
+          </div>
         </div>
 
         <nav aria-label={`${roleTitle} navigation`} className="mt-5 flex flex-col gap-1">

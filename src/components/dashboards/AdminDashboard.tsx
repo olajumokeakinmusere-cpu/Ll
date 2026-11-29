@@ -1,5 +1,7 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
+  Award,
   BarChart3,
   BookOpen,
   CheckCircle2,
@@ -7,28 +9,42 @@ import {
   LayoutDashboard,
   Plus,
   Shield,
-  Trash2,
   User,
   UserCheck,
+  UserMinus,
   Users,
 } from 'lucide-react';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
+  adminProvisionSupabaseAccount,
+  formatSupabaseAuthError,
+  isSafeHttpUrl,
+  isSafeMediaUrl,
+} from '../../lib/supabaseAuth';
 import {
-  adminCreateAccount,
-  db,
-  handleFirestoreError,
-  OperationType,
-} from '../../lib/firebase';
-import { ensureStarterCurriculumInFirestore } from '../../lib/seedData';
-import { formatFirebaseAuthError } from '../../context/AuthContext';
+  AdminAuditLogEntry,
+  adminAssignCourseInstructor,
+  adminRemoveCourseInstructor,
+  adminSetUserRoleAndStatus,
+  adminUpdateLearningLevel,
+  adminUpdateProfileDetails,
+  archiveCourse,
+  CourseInstructorRow,
+  createCourse,
+  ensureStarterCurriculumInSupabase,
+  fetchAdminAuditLog,
+  fetchCertificates,
+  fetchCourseInstructors,
+  fetchCourses,
+  fetchEnrollments,
+  fetchLearningLevels,
+  fetchSubmissions,
+  fetchVisibleProfiles,
+  formatSupabaseDataError,
+  isSupabaseSchemaMissingError,
+  revokeCertificate,
+  SupabaseCertificateRecord,
+  updateCourse,
+} from '../../lib/supabaseData';
 import {
   AccountStatus,
   AdminTab,
@@ -67,11 +83,15 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
   const [levels, setLevels] = useState<LearningLevelRecord[]>([]);
   const [enrollments, setEnrollments] = useState<EnrollmentRecord[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [certificates, setCertificates] = useState<SupabaseCertificateRecord[]>([]);
+  const [courseInstructors, setCourseInstructors] = useState<CourseInstructorRow[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLogEntry[]>([]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [schemaNotice, setSchemaNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Create account form
@@ -87,11 +107,13 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
   const [editUserRole, setEditUserRole] = useState<UserRole>('STUDENT');
   const [editUserLevel, setEditUserLevel] = useState<LevelId>('beginner');
 
-  // Admin Course Creation
+  // Admin Course Creation & Co-Instructor assignment
   const [courseTitle, setCourseTitle] = useState('');
   const [courseLevel, setCourseLevel] = useState<LevelId>('beginner');
   const [courseHours, setCourseHours] = useState('14 Hours');
+  const [courseThumbUrl, setCourseThumbUrl] = useState('');
   const [courseDesc, setCourseDesc] = useState('');
+  const [coInstructorSelection, setCoInstructorSelection] = useState<Record<string, string>>({});
 
   // Level Editing
   const [editingLevelId, setEditingLevelId] = useState<LevelId | null>(null);
@@ -100,52 +122,67 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
   const [lvlDesc, setLvlDesc] = useState('');
   const [lvlActive, setLvlActive] = useState(true);
 
-  useEffect(() => {
-    ensureStarterCurriculumInFirestore(profile.uid, profile.fullName).catch(() => {});
+  // Certificate revocation state
+  const [revokingCertId, setRevokingCertId] = useState<string | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
 
-    const unsubUsers = onSnapshot(
-      collection(db, 'users'),
-      (snap) => setUsers(snap.docs.map((d) => d.data() as UserAccount)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-    );
+  const loadAdminData = useCallback(async () => {
+    try {
+      let seedErrorMsg: string | null = null;
+      try {
+        await ensureStarterCurriculumInSupabase(profile.uid, profile.fullName);
+      } catch (seedErr) {
+        if (isSupabaseSchemaMissingError(seedErr)) throw seedErr;
+        seedErrorMsg = formatSupabaseDataError(
+          seedErr,
+          'Starter curriculum seeding could not finish.'
+        );
+      }
 
-    const unsubCourses = onSnapshot(
-      collection(db, 'courses'),
-      (snap) => setCourses(snap.docs.map((d) => d.data() as CourseRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
-    );
+      const [
+        profileRows,
+        courseRows,
+        levelRows,
+        enrollmentRows,
+        submissionRows,
+        certificateRows,
+        coInstructorRows,
+        auditRows,
+      ] = await Promise.all([
+        fetchVisibleProfiles(),
+        fetchCourses(),
+        fetchLearningLevels(),
+        fetchEnrollments(),
+        fetchSubmissions(),
+        fetchCertificates(),
+        fetchCourseInstructors(),
+        fetchAdminAuditLog(50),
+      ]);
 
-    const unsubLevels = onSnapshot(
-      collection(db, 'levels'),
-      (snap) =>
-        setLevels(
-          snap.docs
-            .map((d) => d.data() as LearningLevelRecord)
-            .sort((a, b) => a.order - b.order)
-        ),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'levels')
-    );
-
-    const unsubEnrollments = onSnapshot(
-      collection(db, 'enrollments'),
-      (snap) => setEnrollments(snap.docs.map((d) => d.data() as EnrollmentRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
-    );
-
-    const unsubSubmissions = onSnapshot(
-      collection(db, 'submissions'),
-      (snap) => setSubmissions(snap.docs.map((d) => d.data() as SubmissionRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-    );
-
-    return () => {
-      unsubUsers();
-      unsubCourses();
-      unsubLevels();
-      unsubEnrollments();
-      unsubSubmissions();
-    };
+      setUsers(profileRows);
+      setCourses(courseRows);
+      setLevels(levelRows);
+      setEnrollments(enrollmentRows);
+      setSubmissions(submissionRows);
+      setCertificates(certificateRows);
+      setCourseInstructors(coInstructorRows);
+      setAuditLogs(auditRows);
+      setSchemaNotice(null);
+      if (seedErrorMsg) {
+        setError(seedErrorMsg);
+      }
+    } catch (err) {
+      if (isSupabaseSchemaMissingError(err)) {
+        setSchemaNotice(formatSupabaseDataError(err));
+      } else {
+        setError(formatSupabaseDataError(err, 'Unable to load administrator console data.'));
+      }
+    }
   }, [profile.uid, profile.fullName]);
+
+  useEffect(() => {
+    void loadAdminData();
+  }, [loadAdminData]);
 
   const students = useMemo(() => users.filter((u) => u.role === 'STUDENT'), [users]);
   const instructors = useMemo(() => users.filter((u) => u.role === 'INSTRUCTOR'), [users]);
@@ -185,19 +222,20 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
 
     setBusy(true);
     try {
-      await adminCreateAccount({
+      await adminProvisionSupabaseAccount({
         fullName: newName,
         email: newEmail,
         password: newPassword,
         role: roleToUse,
         learningLevel: newLevel,
       });
+      await loadAdminData();
       setNotice(`Created ${roleToUse} account for ${newName.trim()}.`);
       setNewName('');
       setNewEmail('');
       setNewPassword('');
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
+      setError(formatSupabaseAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -210,47 +248,81 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
       return;
     }
     const nextStatus: AccountStatus = target.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
+    setBusy(true);
     try {
-      await updateDoc(doc(db, 'users', target.uid), {
+      await adminSetUserRoleAndStatus({
+        targetUserId: target.uid,
         status: nextStatus,
-        updatedAt: serverTimestamp(),
       });
+      await loadAdminData();
       setNotice(`${target.fullName} is now ${nextStatus}.`);
     } catch (err) {
-      setError('Failed to update user status.');
-      handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+      setError(formatSupabaseDataError(err, 'Failed to update user status.'));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleSaveUserEdit = async (targetUid: string) => {
     clearFeedback();
+    if (editUserName.trim().length < 2) {
+      setError('Full name must be at least 2 characters.');
+      return;
+    }
+    const existingTarget = users.find((u) => u.uid === targetUid);
+    if (targetUid === profile.uid && editUserRole !== 'ADMINISTRATOR') {
+      setError('You cannot remove your own active administrator privileges.');
+      return;
+    }
+
+    setBusy(true);
     try {
-      await updateDoc(doc(db, 'users', targetUid), {
+      await adminUpdateProfileDetails({
+        targetUserId: targetUid,
         fullName: editUserName.trim(),
-        role: editUserRole,
         learningLevel: editUserLevel,
-        updatedAt: serverTimestamp(),
       });
+      if (!existingTarget || existingTarget.role !== editUserRole) {
+        await adminSetUserRoleAndStatus({
+          targetUserId: targetUid,
+          role: editUserRole,
+        });
+      }
+      await loadAdminData();
       setEditingUserId(null);
       setNotice('User account updated.');
     } catch (err) {
-      setError('Could not update user account.');
-      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+      setError(formatSupabaseDataError(err, 'Could not update user account.'));
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleDeleteUserDoc = async (target: UserAccount) => {
+  const handleDeactivateUser = async (target: UserAccount) => {
     clearFeedback();
     if (target.uid === profile.uid) {
-      setError('You cannot delete your own active administrator account.');
+      setError('You cannot deactivate your own active administrator account.');
       return;
     }
+    if (target.status === 'DEACTIVATED') {
+      setNotice(`${target.fullName} is already deactivated.`);
+      return;
+    }
+
+    setBusy(true);
     try {
-      await deleteDoc(doc(db, 'users', target.uid));
-      setNotice(`Removed user record for ${target.fullName}.`);
+      await adminSetUserRoleAndStatus({
+        targetUserId: target.uid,
+        status: 'DEACTIVATED',
+      });
+      await loadAdminData();
+      setNotice(
+        `Deactivated account for ${target.fullName}. Historical submissions, certificates, and audit records are preserved.`
+      );
     } catch (err) {
-      setError('Could not delete user record.');
-      handleFirestoreError(err, OperationType.DELETE, `users/${target.uid}`);
+      setError(formatSupabaseDataError(err, 'Could not deactivate user account.'));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -261,69 +333,148 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
       setError('Course title and description are required.');
       return;
     }
+    if (courseThumbUrl.trim() && !isSafeHttpUrl(courseThumbUrl)) {
+      setError('Course thumbnail URL must use http:// or https://.');
+      return;
+    }
     const id = `course-${Date.now()}`;
+    setBusy(true);
     try {
-      await setDoc(doc(db, 'courses', id), {
+      await createCourse({
         id,
         title: courseTitle.trim(),
         levelId: courseLevel,
         description: courseDesc.trim(),
         instructorId: profile.uid,
         instructorName: profile.fullName,
-        status: 'PUBLISHED' as CourseStatus,
+        thumbnailUrl: courseThumbUrl.trim(),
+        status: 'PUBLISHED',
         estimatedHours: courseHours.trim() || '12 Hours',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      await loadAdminData();
       setCourseTitle('');
+      setCourseThumbUrl('');
       setCourseDesc('');
       setNotice(`Course "${courseTitle.trim()}" published.`);
     } catch (err) {
-      setError('Could not create course.');
-      handleFirestoreError(err, OperationType.CREATE, `courses/${id}`);
+      setError(formatSupabaseDataError(err, 'Could not create course.'));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleUpdateCourseStatus = async (course: CourseRecord, status: CourseStatus) => {
     clearFeedback();
+    setBusy(true);
     try {
-      await updateDoc(doc(db, 'courses', course.id), {
+      await updateCourse({
+        id: course.id,
         status,
-        updatedAt: serverTimestamp(),
       });
+      await loadAdminData();
       setNotice(`Updated "${course.title}" status to ${status}.`);
     } catch (err) {
-      setError('Failed to update course status.');
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${course.id}`);
+      setError(formatSupabaseDataError(err, 'Failed to update course status.'));
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleDeleteCourse = async (course: CourseRecord) => {
+  const handleArchiveCourse = async (course: CourseRecord) => {
     clearFeedback();
+    if (course.status === 'ARCHIVED') {
+      setNotice(`Course "${course.title}" is already archived.`);
+      return;
+    }
+    setBusy(true);
     try {
-      await deleteDoc(doc(db, 'courses', course.id));
-      setNotice(`Deleted course "${course.title}".`);
+      await archiveCourse(course.id);
+      await loadAdminData();
+      setNotice(
+        `Archived course "${course.title}". Existing student enrollments and certificates remain intact.`
+      );
     } catch (err) {
-      setError('Failed to delete course.');
-      handleFirestoreError(err, OperationType.DELETE, `courses/${course.id}`);
+      setError(formatSupabaseDataError(err, 'Failed to archive course.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAssignCoInstructor = async (courseId: string) => {
+    clearFeedback();
+    const instructorId = coInstructorSelection[courseId];
+    if (!instructorId) {
+      setError('Please select an instructor to assign.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await adminAssignCourseInstructor(courseId, instructorId);
+      await loadAdminData();
+      setCoInstructorSelection((prev) => ({ ...prev, [courseId]: '' }));
+      setNotice('Assigned instructor to course.');
+    } catch (err) {
+      setError(formatSupabaseDataError(err, 'Failed to assign co-instructor.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveCoInstructor = async (courseId: string, instructorId: string) => {
+    clearFeedback();
+    setBusy(true);
+    try {
+      await adminRemoveCourseInstructor(courseId, instructorId);
+      await loadAdminData();
+      setNotice('Removed co-instructor from course.');
+    } catch (err) {
+      setError(formatSupabaseDataError(err, 'Failed to remove co-instructor.'));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleSaveLevel = async (levelId: LevelId) => {
     clearFeedback();
+    setBusy(true);
     try {
-      await updateDoc(doc(db, 'levels', levelId), {
+      await adminUpdateLearningLevel({
+        id: levelId,
         title: lvlTitle.trim(),
         cefr: lvlCefr.trim(),
         description: lvlDesc.trim(),
         isActive: lvlActive,
-        updatedAt: serverTimestamp(),
       });
+      await loadAdminData();
       setEditingLevelId(null);
       setNotice(`Updated learning level "${lvlTitle.trim()}".`);
     } catch (err) {
-      setError('Could not update learning level.');
-      handleFirestoreError(err, OperationType.UPDATE, `levels/${levelId}`);
+      setError(formatSupabaseDataError(err, 'Could not update learning level.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeCertificate = async (certificateId: string) => {
+    clearFeedback();
+    if (revokeReason.trim().length < 5) {
+      setError('Please provide a revocation reason of at least 5 characters.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await revokeCertificate({
+        certificateId,
+        reason: revokeReason,
+      });
+      await loadAdminData();
+      setRevokingCertId(null);
+      setRevokeReason('');
+      setNotice('Certificate revoked and recorded in the audit log.');
+    } catch (err) {
+      setError(formatSupabaseDataError(err, 'Failed to revoke certificate.'));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -331,11 +482,10 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
   const avgScorePct =
     gradedSubmissions.length > 0
       ? Math.round(
-          (gradedSubmissions.reduce(
+          gradedSubmissions.reduce(
             (sum, s) => sum + (s.maxScore > 0 ? (s.score / s.maxScore) * 100 : 0),
             0
-          ) /
-            gradedSubmissions.length)
+          ) / gradedSubmissions.length
         )
       : 0;
 
@@ -354,6 +504,11 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
         </span>
       }
     >
+      {schemaNotice && (
+        <div className="mb-5 rounded-xl border border-[#C66B50]/30 bg-[#F3E8D8] px-4 py-3 text-xs font-medium text-[#382D28]">
+          {schemaNotice}
+        </div>
+      )}
       {notice && (
         <div className="mb-5 flex items-center gap-2 rounded-xl border border-[#2E6F40]/20 bg-[#EDF7F0] px-4 py-3 text-xs font-medium text-[#1E4D2B]">
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -589,8 +744,9 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
                               <>
                                 <button
                                   type="button"
+                                  disabled={busy}
                                   onClick={() => handleSaveUserEdit(u.uid)}
-                                  className="rounded-lg bg-[#382D28] px-2.5 py-1 text-xs font-semibold text-white"
+                                  className="rounded-lg bg-[#382D28] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-60"
                                 >
                                   Save
                                 </button>
@@ -618,18 +774,21 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={busy}
                                   onClick={() => handleToggleUserStatus(u)}
-                                  className="rounded-lg border border-[#382D28]/20 px-2.5 py-1 text-xs font-medium hover:bg-[#F3E8D8]"
+                                  className="rounded-lg border border-[#382D28]/20 px-2.5 py-1 text-xs font-medium hover:bg-[#F3E8D8] disabled:opacity-60"
                                 >
                                   {u.status === 'ACTIVE' ? 'Suspend' : 'Activate'}
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteUserDoc(u)}
-                                  aria-label={`Delete ${u.fullName}`}
-                                  className="rounded-lg p-1 text-[#912018] hover:bg-[#FEF3F2]"
+                                  disabled={busy || u.status === 'DEACTIVATED'}
+                                  onClick={() => handleDeactivateUser(u)}
+                                  aria-label={`Deactivate ${u.fullName}`}
+                                  title="Deactivate account (preserves historical records)"
+                                  className="rounded-lg p-1 text-[#912018] hover:bg-[#FEF3F2] disabled:opacity-40"
                                 >
-                                  <Trash2 className="h-4 w-4" />
+                                  <UserMinus className="h-4 w-4" />
                                 </button>
                               </>
                             )}
@@ -697,7 +856,10 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
             ) : (
               <div className="mt-4 space-y-3">
                 {instructors.map((inst) => {
-                  const instCourses = courses.filter((c) => c.instructorId === inst.uid).length;
+                  const primaryCount = courses.filter((c) => c.instructorId === inst.uid).length;
+                  const coAssignedCount = courseInstructors.filter(
+                    (ci) => ci.instructor_id === inst.uid
+                  ).length;
                   return (
                     <div
                       key={inst.uid}
@@ -706,13 +868,15 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
                       <div>
                         <p className="font-semibold text-[#382D28]">{inst.fullName}</p>
                         <p className="text-xs text-[#6B5B53]">
-                          {inst.email} · {instCourses} courses authored · Status: {inst.status}
+                          {inst.email} · {primaryCount} authored · {coAssignedCount} co-assigned · Status:{' '}
+                          {inst.status}
                         </p>
                       </div>
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => handleToggleUserStatus(inst)}
-                        className="rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#F3E8D8]"
+                        className="rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#F3E8D8] disabled:opacity-60"
                       >
                         {inst.status === 'ACTIVE' ? 'Suspend' : 'Reactivate'}
                       </button>
@@ -757,10 +921,18 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
               />
               <button
                 type="submit"
-                className="rounded-xl bg-[#C66B50] px-4 py-2 text-xs font-semibold text-white hover:bg-[#A94F39]"
+                disabled={busy}
+                className="rounded-xl bg-[#C66B50] px-4 py-2 text-xs font-semibold text-white hover:bg-[#A94F39] disabled:opacity-60"
               >
                 Create Course
               </button>
+              <input
+                type="url"
+                value={courseThumbUrl}
+                onChange={(e) => setCourseThumbUrl(e.target.value)}
+                placeholder="Course Thumbnail URL (optional, https://...)"
+                className="sm:col-span-4 rounded-xl border border-[#382D28]/20 bg-[#FAF7F1] px-3 py-2 text-sm"
+              />
               <textarea
                 rows={2}
                 value={courseDesc}
@@ -776,41 +948,128 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
               All Platform Courses ({courses.length})
             </h2>
             <div className="mt-4 space-y-3">
-              {courses.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#382D28]/10 bg-[#FAF7F1] p-4"
-                >
-                  <div>
-                    <p className="text-xs font-medium text-[#A94F39] capitalize">
-                      {c.levelId} · {c.status} · Instructor: {c.instructorName}
-                    </p>
-                    <p className="font-semibold text-[#382D28]">{c.title}</p>
+              {courses.map((c) => {
+                const assignedCoInstructors = courseInstructors
+                  .filter((ci) => ci.course_id === c.id)
+                  .map((ci) => users.find((u) => u.uid === ci.instructor_id))
+                  .filter((u): u is UserAccount => Boolean(u));
+
+                const availableInstructors = instructors.filter(
+                  (inst) =>
+                    inst.status === 'ACTIVE' &&
+                    inst.uid !== c.instructorId &&
+                    !assignedCoInstructors.some((assigned) => assigned.uid === inst.uid)
+                );
+
+                return (
+                  <div
+                    key={c.id}
+                    className="space-y-3 rounded-xl border border-[#382D28]/10 bg-[#FAF7F1] p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        {c.thumbnailUrl && isSafeMediaUrl(c.thumbnailUrl) && (
+                          <img
+                            src={c.thumbnailUrl}
+                            alt={c.title}
+                            className="h-12 w-16 shrink-0 rounded-lg border border-[#382D28]/10 object-cover"
+                          />
+                        )}
+                        <div>
+                          <p className="text-xs font-medium text-[#A94F39] capitalize">
+                            {c.levelId} · {c.status} · Instructor: {c.instructorName}
+                          </p>
+                          <p className="font-semibold text-[#382D28]">{c.title}</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            handleUpdateCourseStatus(
+                              c,
+                              c.status === 'PUBLISHED' ? 'ARCHIVED' : 'PUBLISHED'
+                            )
+                          }
+                          className="rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#F3E8D8] disabled:opacity-60"
+                        >
+                          {c.status === 'PUBLISHED' ? 'Archive' : 'Publish'}
+                        </button>
+                        {c.status !== 'ARCHIVED' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleArchiveCourse(c)}
+                            aria-label={`Archive ${c.title}`}
+                            title="Archive course (preserves student enrollments & certificates)"
+                            className="rounded-lg p-1.5 text-[#912018] hover:bg-[#FEF3F2] disabled:opacity-60"
+                          >
+                            <Archive className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#382D28]/10 pt-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B5B53]">
+                        <span className="font-medium text-[#382D28]">Assigned Co-Instructors:</span>
+                        {assignedCoInstructors.length === 0 ? (
+                          <span>None</span>
+                        ) : (
+                          assignedCoInstructors.map((co) => (
+                            <span
+                              key={co.uid}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#382D28]/15 bg-white px-2.5 py-1 text-xs font-medium text-[#382D28]"
+                            >
+                              <span>{co.fullName}</span>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleRemoveCoInstructor(c.id, co.uid)}
+                                aria-label={`Remove ${co.fullName} from ${c.title}`}
+                                className="text-[#912018] hover:underline"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))
+                        )}
+                      </div>
+
+                      {availableInstructors.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={coInstructorSelection[c.id] || ''}
+                            onChange={(e) =>
+                              setCoInstructorSelection((prev) => ({
+                                ...prev,
+                                [c.id]: e.target.value,
+                              }))
+                            }
+                            className="rounded-lg border border-[#382D28]/20 bg-white px-2.5 py-1 text-xs"
+                          >
+                            <option value="">Select instructor...</option>
+                            {availableInstructors.map((inst) => (
+                              <option key={inst.uid} value={inst.uid}>
+                                {inst.fullName}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busy || !coInstructorSelection[c.id]}
+                            onClick={() => handleAssignCoInstructor(c.id)}
+                            className="rounded-lg bg-[#382D28] px-3 py-1 text-xs font-semibold text-white hover:bg-[#52433C] disabled:opacity-50"
+                          >
+                            Assign
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleUpdateCourseStatus(
-                          c,
-                          c.status === 'PUBLISHED' ? 'ARCHIVED' : 'PUBLISHED'
-                        )
-                      }
-                      className="rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#F3E8D8]"
-                    >
-                      {c.status === 'PUBLISHED' ? 'Archive' : 'Publish'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteCourse(c)}
-                      aria-label={`Delete ${c.title}`}
-                      className="rounded-lg p-1.5 text-[#912018] hover:bg-[#FEF3F2]"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </div>
@@ -866,8 +1125,9 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
                       <div className="flex gap-2">
                         <button
                           type="button"
+                          disabled={busy}
                           onClick={() => handleSaveLevel(lvl.id)}
-                          className="rounded-xl bg-[#382D28] px-4 py-2 text-xs font-semibold text-white"
+                          className="rounded-xl bg-[#382D28] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
                         >
                           Save Level
                         </button>
@@ -960,6 +1220,142 @@ export function AdminDashboard({ profile, onSignOut }: AdminDashboardProps) {
                 );
               })}
             </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#382D28]/10 bg-white p-6">
+            <div className="flex items-center gap-2">
+              <Award className="h-5 w-5 text-[#A94F39]" aria-hidden="true" />
+              <h2 className="font-serif text-lg font-semibold text-[#382D28]">
+                Issued Certificates & Revocation Control ({certificates.length})
+              </h2>
+            </div>
+            {certificates.length === 0 ? (
+              <p className="mt-3 text-sm text-[#6B5B53]">
+                No certificates have been issued yet. Certificates are issued automatically when a student completes 100% of a course and passes all assessments.
+              </p>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {certificates.map((cert) => (
+                  <div
+                    key={cert.id}
+                    className="rounded-xl border border-[#382D28]/10 bg-[#FAF7F1] p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-medium text-[#A94F39]">
+                          {cert.verificationCode} ·{' '}
+                          <span
+                            className={
+                              cert.status === 'REVOKED' ? 'text-[#912018]' : 'text-[#1E4D2B]'
+                            }
+                          >
+                            {cert.status}
+                          </span>
+                        </p>
+                        <p className="font-semibold text-[#382D28]">
+                          {cert.studentName} — {cert.courseTitle}
+                        </p>
+                        {cert.status === 'REVOKED' && cert.revocationReason && (
+                          <p className="mt-1 text-xs text-[#912018]">
+                            Revocation reason: {cert.revocationReason}
+                          </p>
+                        )}
+                      </div>
+
+                      {cert.status !== 'REVOKED' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRevokingCertId(cert.id);
+                            setRevokeReason('');
+                          }}
+                          className="rounded-lg border border-[#B42318]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#912018] hover:bg-[#FEF3F2]"
+                        >
+                          Revoke Certificate
+                        </button>
+                      )}
+                    </div>
+
+                    {revokingCertId === cert.id && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#382D28]/10 pt-3">
+                        <input
+                          type="text"
+                          value={revokeReason}
+                          onChange={(e) => setRevokeReason(e.target.value)}
+                          placeholder="Reason for revocation (min 5 characters)..."
+                          className="flex-1 min-w-[220px] rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRevokeCertificate(cert.id)}
+                          className="rounded-lg bg-[#912018] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                        >
+                          Confirm Revocation
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRevokingCertId(null);
+                            setRevokeReason('');
+                          }}
+                          className="rounded-lg border border-[#382D28]/20 bg-white px-3 py-1.5 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-[#382D28]/10 bg-white p-6">
+            <h2 className="font-serif text-lg font-semibold text-[#382D28]">
+              Administrative Audit Log ({auditLogs.length})
+            </h2>
+            <p className="mt-1 text-xs text-[#6B5B53]">
+              Immutable record of role changes, account status updates, course assignments, and certificate revocations.
+            </p>
+            {auditLogs.length === 0 ? (
+              <p className="mt-3 text-sm text-[#6B5B53]">No administrative actions logged yet.</p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#382D28]/10 text-[#6B5B53]">
+                      <th className="py-2 pr-4">Timestamp</th>
+                      <th className="py-2 pr-4">Action</th>
+                      <th className="py-2 pr-4">Entity</th>
+                      <th className="py-2 pr-4">Actor Role</th>
+                      <th className="py-2">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#382D28]/10">
+                    {auditLogs.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="py-2.5 pr-4 whitespace-nowrap text-[#6B5B53]">
+                          {new Date(entry.createdAt).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 pr-4 font-semibold text-[#382D28]">
+                          {entry.action}
+                        </td>
+                        <td className="py-2.5 pr-4 text-[#6B5B53]">
+                          {entry.entityType} ({entry.entityId})
+                        </td>
+                        <td className="py-2.5 pr-4 text-[#A94F39] font-medium">
+                          {entry.actorRole}
+                        </td>
+                        <td className="py-2.5 font-mono text-[11px] text-[#6B5B53]">
+                          {JSON.stringify(entry.details)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </section>
       )}

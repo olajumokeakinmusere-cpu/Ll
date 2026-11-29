@@ -2,7 +2,7 @@ export type LevelId = 'beginner' | 'intermediate' | 'advanced';
 
 export type UserRole = 'STUDENT' | 'INSTRUCTOR' | 'ADMINISTRATOR';
 
-export type AccountStatus = 'ACTIVE' | 'SUSPENDED';
+export type AccountStatus = 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
 
 export type CourseStatus = 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
 
@@ -69,12 +69,15 @@ export interface ExerciseQuestion {
 export interface Lesson {
   id: string;
   number: string;
+  sortOrder?: number;
   title: string;
   duration: string;
   focus: string;
   summary: string;
+  lessonNotes?: string;
   grammarPoint: string;
   pattern: string;
+  videoUrl?: string;
   examples: ExampleSentence[];
   exercises: ExerciseQuestion[];
 }
@@ -114,6 +117,8 @@ export interface UserAccount {
   status: AccountStatus;
   learningLevel: LevelId;
   bio?: string;
+  avatarUrl?: string;
+  avatarPath?: string | null;
   badges: string[];
   completedLessonIds: string[];
   createdAt?: unknown;
@@ -137,6 +142,7 @@ export interface CourseRecord {
   description: string;
   instructorId: string;
   instructorName: string;
+  thumbnailUrl?: string;
   status: CourseStatus;
   estimatedHours: string;
   createdAt?: unknown;
@@ -148,13 +154,18 @@ export interface LessonRecord {
   courseId: string;
   levelId: LevelId;
   number: string;
+  sortOrder?: number;
   title: string;
   duration: string;
   focus: string;
   summary: string;
+  lessonNotes?: string;
   grammarPoint: string;
   pattern: string;
+  videoUrl?: string;
+  videoStoragePath?: string | null;
   examples?: ExampleSentence[];
+  practiceQuestions?: ExerciseQuestion[];
   instructorId: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -163,12 +174,14 @@ export interface LessonRecord {
 export interface MaterialRecord {
   id: string;
   courseId: string;
+  lessonId?: string | null;
   levelId: LevelId;
   title: string;
   description: string;
   fileName: string;
   fileType: string;
   fileSizeBytes: number;
+  storagePath?: string | null;
   resourceUrl: string;
   uploadedBy: string;
   uploadedByName: string;
@@ -177,14 +190,16 @@ export interface MaterialRecord {
 
 export interface AssessmentQuestion {
   id: string;
+  questionType?: 'MCQ' | 'SHORT_ANSWER';
   prompt: string;
   options: string[];
-  correctIndex: number;
+  correctIndex?: number;
 }
 
 export interface AssessmentRecord {
   id: string;
   courseId: string;
+  lessonId?: string | null;
   levelId: LevelId;
   title: string;
   type: AssessmentType;
@@ -203,9 +218,17 @@ export interface EnrollmentRecord {
   studentName: string;
   courseId: string;
   levelId: LevelId;
+  status?: 'ACTIVE' | 'COMPLETED' | 'DROPPED';
   progressPercent: number;
+  lastAccessedAt?: unknown;
   enrolledAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface QuestionResponseEntry {
+  questionId: string;
+  prompt: string;
+  response: string;
 }
 
 export interface SubmissionRecord {
@@ -219,11 +242,16 @@ export interface SubmissionRecord {
   studentName: string;
   writtenResponse: string;
   answers: number[];
+  questionResponses?: QuestionResponseEntry[];
+  attachmentPath?: string | null;
+  attachmentName?: string;
+  attachmentType?: string;
   score: number;
   maxScore: number;
   status: SubmissionStatus;
   feedback: string;
   gradedBy: string;
+  gradedById?: string | null;
   submittedAt?: unknown;
   gradedAt?: unknown;
 }
@@ -236,5 +264,9 @@ export interface CertificateRecord {
   courseTitle: string;
   levelId: LevelId;
   verificationCode: string;
+  status?: 'VALID' | 'REVOKED';
   issuedAt?: unknown;
+  revokedAt?: unknown;
+  revokedBy?: string | null;
+  revocationReason?: string | null;
 }
